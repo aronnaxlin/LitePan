@@ -135,7 +135,11 @@ func (c *tmdbClient) get(ctx context.Context, path string, params url.Values) (m
 	hc := http.Client{Timeout: 20 * time.Second, Transport: c.transport}
 	resp, err := hc.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("请求 TMDB 失败：%w", err)
+		msg := err.Error()
+		if !bearer && c.token != "" {
+			msg = strings.ReplaceAll(msg, c.token, "***")
+		}
+		return nil, fmt.Errorf("请求 TMDB 失败：%s", msg)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))

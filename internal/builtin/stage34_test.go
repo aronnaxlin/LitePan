@@ -3,9 +3,11 @@ package builtin
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -137,6 +139,16 @@ func TestTMDBClientAndHandlers(t *testing.T) {
 	if seenAPIKey != "v3shortkey123456" || seenAuth != "" {
 		t.Fatalf("expected v3 api_key auth, got key=%q auth=%q", seenAPIKey, seenAuth)
 	}
+
+	// Test v3 API key error redaction on network/proxy failure
+	origTr := svc.tmdbTransport
+	svc.tmdbTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return nil, &url.Error{Op: "Get", URL: r.URL.String(), Err: errors.New("proxy connect refused")}
+	})
+	if _, err := svc.Execute(ctx, Request{Command: "tmdb login", Account: accID, Text: "v3secretkey999"}); err == nil || strings.Contains(err.Error(), "v3secretkey999") {
+		t.Fatalf("expected redacted TMDB error without raw api_key, got: %v", err)
+	}
+	svc.tmdbTransport = origTr
 
 	// Test v4 Bearer JWT token
 	jwtToken := "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature"
