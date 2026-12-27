@@ -40,7 +40,8 @@ const (
 	portalUserKVPrefix = "portal_user:"
 
 	gwMaxArgs         = 64
-	gwMaxBody         = 65536
+	gwMaxBody         = 576 * 1024
+	gwMaxStdin        = 512 * 1024
 	gwMaxArgLen       = 1024
 	gwMaxURLLen       = 4096
 	gwSyncTimeout     = 600 * time.Second
@@ -74,6 +75,11 @@ var (
 		"share logout": true,
 		"tmdb login":   true,
 	}
+	gwAllowStdinPairs = map[string]bool{
+		"share ls":       true,
+		"share save":     true,
+		"organize apply": true,
+	}
 	gwDenyFlags = map[string]bool{
 		"--host":           true,
 		"--data-dir":       true,
@@ -101,6 +107,7 @@ type GatewayConfig struct {
 	AsyncTimeout        time.Duration
 	Log                 *slog.Logger
 	ExecRunner          func(ctx context.Context, args []string) (stdout, stderr string, exitCode int, err error)
+	ExecRunnerWithStdin func(ctx context.Context, args []string, stdin string) (stdout, stderr string, exitCode int, err error)
 }
 
 type GatewayQueueItem struct {
@@ -207,19 +214,27 @@ func (g *Gateway) loadJobsOnStart(ctx context.Context) {
 // ---------- Argument validation (strict parity + subcommand hardening) ----------
 
 func isDisallowedGatewayRune(r rune) bool {
+	// Allow standard whitespace (\n, \r, \t) so multi-line 115 share texts work safely via execve (no shell).
+	if r == '\n' || r == '\r' || r == '\t' {
+		return false
+	}
 	// Equivalent to Python unicodedata.category(r) in {"Cc", "Cf", "Cs", "Co", "Cn"}.
 	return !unicode.In(r, unicode.L, unicode.M, unicode.N, unicode.P, unicode.S, unicode.Z)
 }
 
-func gatewayArgProblem(a string) string {
+func gatewayArgProblem(a string, longAllowed bool) string {
 	if strings.TrimSpace(a) == "" {
 		return "empty"
 	}
 	limit := gwMaxArgLen
-	for _, p := range gwURLPrefixes {
-		if strings.HasPrefix(a, p) {
-			limit = gwMaxURLLen
-			break
+	if longAllowed {
+		limit = gwMaxURLLen
+	} else {
+		for _, p := range gwURLPrefixes {
+			if strings.HasPrefix(a, p) {
+				limit = gwMaxURLLen
+				break
+			}
 		}
 	}
 	if utf8.RuneCountInString(a) > limit {
@@ -235,22 +250,7 @@ func gatewayArgProblem(a string) string {
 	return ""
 }
 
-// validateGatewayArgs validates /run args and returns (httpStatus, error).
-func validateGatewayArgs(args []string) (int, error) {
-	if len(args) == 0 || len(args) > gwMaxArgs {
-		return http.StatusBadRequest, fmt.Errorf("invalid request: bad args count (1..%d)", gwMaxArgs)
-	}
-	for i, a := range args {
-		if prob := gatewayArgProblem(a); prob != "" {
-			shown := a
-			if len([]rune(shown)) > 40 {
-				shown = string([]rune(shown)[:40]) + "…"
-			}
-			return http.StatusBadRequest, fmt.Errorf("invalid request: bad arg #%d %q: %s", i, shown, prob)
-		}
-	}
-
-	// Check forbidden flags anywhere before "--" and extract command/subcommand tokens.
+func extractGatewayPositionals(args []string) ([]string, string) {
 	var positionals []string
 	skipNext := false
 	afterDash := false
@@ -269,7 +269,7 @@ func validateGatewayArgs(args []string) (int, error) {
 		}
 		k, _, hasEq := strings.Cut(a, "=")
 		if gwDenyFlags[k] {
-			return http.StatusForbidden, fmt.Errorf("forbidden: %s", k)
+			return nil, k
 		}
 		if isFlagToken(a) {
 			if !hasEq && allValuedFlags[a] {
@@ -278,6 +278,28 @@ func validateGatewayArgs(args []string) (int, error) {
 			continue
 		}
 		positionals = append(positionals, a)
+	}
+	return positionals, ""
+}
+
+// validateGatewayArgs validates /run args and returns (httpStatus, error).
+func validateGatewayArgs(args []string) (int, error) {
+	if len(args) == 0 || len(args) > gwMaxArgs {
+		return http.StatusBadRequest, fmt.Errorf("invalid request: bad args count (1..%d)", gwMaxArgs)
+	}
+	positionals, deniedFlag := extractGatewayPositionals(args)
+	if deniedFlag != "" {
+		return http.StatusForbidden, fmt.Errorf("forbidden: %s", deniedFlag)
+	}
+	isShare := len(positionals) >= 2 && positionals[0] == "share" && (positionals[1] == "ls" || positionals[1] == "save")
+	for i, a := range args {
+		if prob := gatewayArgProblem(a, isShare); prob != "" {
+			shown := a
+			if len([]rune(shown)) > 40 {
+				shown = string([]rune(shown)[:40]) + "…"
+			}
+			return http.StatusBadRequest, fmt.Errorf("invalid request: bad arg #%d %q: %s", i, shown, prob)
+		}
 	}
 
 	if len(positionals) > 0 {
@@ -291,6 +313,34 @@ func validateGatewayArgs(args []string) (int, error) {
 				return http.StatusForbidden, fmt.Errorf("forbidden: %s", pair)
 			}
 		}
+	}
+	return 0, nil
+}
+
+func validateGatewayStdin(args []string, stdin string) (int, error) {
+	if stdin == "" {
+		return 0, nil
+	}
+	if len(stdin) > gwMaxStdin {
+		return http.StatusBadRequest, fmt.Errorf("invalid request: stdin too large (max %d bytes)", gwMaxStdin)
+	}
+	if strings.ContainsRune(stdin, 0) {
+		return http.StatusBadRequest, errors.New("invalid request: stdin contains NUL byte")
+	}
+	positionals, _ := extractGatewayPositionals(args)
+	pair := ""
+	if len(positionals) >= 2 {
+		pair = positionals[0] + " " + positionals[1]
+	}
+	hasDash := false
+	for _, p := range positionals[2:] {
+		if p == "-" {
+			hasDash = true
+			break
+		}
+	}
+	if !gwAllowStdinPairs[pair] || !hasDash {
+		return http.StatusForbidden, errors.New("forbidden: stdin is only allowed for share ls -, share save -, and organize apply -")
 	}
 	return 0, nil
 }
@@ -326,7 +376,10 @@ func (l *limitedBuffer) String() string {
 	return s
 }
 
-func (g *Gateway) runCLI(ctx context.Context, args []string) (string, string, int, error) {
+func (g *Gateway) runCLI(ctx context.Context, args []string, stdin string) (string, string, int, error) {
+	if g.cfg.ExecRunnerWithStdin != nil {
+		return g.cfg.ExecRunnerWithStdin(ctx, args, stdin)
+	}
 	if g.cfg.ExecRunner != nil {
 		return g.cfg.ExecRunner(ctx, args)
 	}
@@ -334,6 +387,9 @@ func (g *Gateway) runCLI(ctx context.Context, args []string) (string, string, in
 		return "", "", -1, errors.New("litepan executable path unavailable")
 	}
 	cmd := exec.CommandContext(ctx, g.cfg.Executable, args...)
+	if stdin != "" {
+		cmd.Stdin = strings.NewReader(stdin)
+	}
 	// Explicitly construct a clean environment so gateway/portal/server secrets never leak to CLI children.
 	env := []string{
 		"PATH=" + os.Getenv("PATH"),
@@ -750,16 +806,29 @@ func (g *Gateway) handleRun(w http.ResponseWriter, r *http.Request) {
 		writeGatewayJSON(w, code, map[string]any{"error": verr.Error()})
 		return
 	}
+	var stdinText string
+	if rawStdin, exists := d["stdin"]; exists && rawStdin != nil {
+		s, ok := rawStdin.(string)
+		if !ok {
+			writeGatewayJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid request: stdin must be a string"})
+			return
+		}
+		stdinText = s
+		if code, serr := validateGatewayStdin(args, stdinText); serr != nil {
+			writeGatewayJSON(w, code, map[string]any{"error": serr.Error()})
+			return
+		}
+	}
 
 	isAsync, _ := d["async"].(bool)
 	mode := "sync"
 	if isAsync {
 		mode = "async"
 	}
-	g.log.Info("gateway run", "mode", mode, "args", args)
+	g.log.Info("gateway run", "mode", mode, "args", args, "has_stdin", stdinText != "")
 
 	if isAsync {
-		jid, err := g.startAsyncJob(args)
+		jid, err := g.startAsyncJob(args, stdinText)
 		if err != nil {
 			writeGatewayJSON(w, http.StatusTooManyRequests, map[string]any{"error": err.Error()})
 			return
@@ -770,7 +839,7 @@ func (g *Gateway) handleRun(w http.ResponseWriter, r *http.Request) {
 
 	cctx, cancel := context.WithTimeout(r.Context(), g.cfg.SyncTimeout)
 	defer cancel()
-	stdout, stderr, exitCode, err := g.runCLI(cctx, args)
+	stdout, stderr, exitCode, err := g.runCLI(cctx, args, stdinText)
 	if errors.Is(err, context.DeadlineExceeded) {
 		writeGatewayJSON(w, http.StatusGatewayTimeout, map[string]any{"error": `timeout; resubmit with "async": true and poll GET /job/<id>`})
 		return
@@ -782,7 +851,7 @@ func (g *Gateway) handleRun(w http.ResponseWriter, r *http.Request) {
 	writeGatewayJSON(w, http.StatusOK, map[string]any{"stdout": stdout, "stderr": stderr, "exit_code": exitCode})
 }
 
-func (g *Gateway) startAsyncJob(args []string) (string, error) {
+func (g *Gateway) startAsyncJob(args []string, stdinText string) (string, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
@@ -816,10 +885,10 @@ func (g *Gateway) startAsyncJob(args []string) (string, error) {
 	b, _ := json.Marshal(job)
 	_ = g.state.SetKV(context.Background(), gwJobKVPrefix+jid, string(b))
 
-	go func(id string, runArgs []string) {
+	go func(id string, runArgs []string, in string) {
 		ctx, cancel := context.WithTimeout(context.Background(), g.cfg.AsyncTimeout)
 		defer cancel()
-		stdout, stderr, exitCode, err := g.runCLI(ctx, runArgs)
+		stdout, stderr, exitCode, err := g.runCLI(ctx, runArgs, in)
 
 		g.mu.Lock()
 		defer g.mu.Unlock()
@@ -844,7 +913,7 @@ func (g *Gateway) startAsyncJob(args []string) (string, error) {
 		}
 		jb, _ := json.Marshal(j)
 		_ = g.state.SetKV(context.Background(), gwJobKVPrefix+id, string(jb))
-	}(jid, cpArgs)
+	}(jid, cpArgs, stdinText)
 
 	return jid, nil
 }

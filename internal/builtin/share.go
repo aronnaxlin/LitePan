@@ -44,19 +44,19 @@ func parseShare(text, password string) (url.Values, error) {
 		}
 		codes[m[1]] = true
 		for _, p := range passParam.FindAllStringSubmatch(m[2], -1) {
-			passes[p[1]] = true
+			passes[strings.ToLower(p[1])] = true
 		}
 	}
 	for _, m := range compact.FindAllStringSubmatch(strings.Trim(text, "/"), -1) {
 		codes[m[1]] = true
-		passes[m[2]] = true
+		passes[strings.ToLower(m[2])] = true
 	}
 	if len(codes) != 1 {
 		return nil, errors.New("请一次提供一个 115 分享链接或 #分享码-提取码#")
 	}
 	for _, m := range passLabel.FindAllStringSubmatch(text, -1) {
 		if validPass.MatchString(m[1]) {
-			passes[m[1]] = true
+			passes[strings.ToLower(m[1])] = true
 		}
 	}
 	if password == "" {

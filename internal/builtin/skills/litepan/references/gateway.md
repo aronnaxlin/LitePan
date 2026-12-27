@@ -19,7 +19,7 @@ All responses are JSON (`Cache-Control: no-store`).
 | Method & Path | Auth | Purpose |
 |---|---|---|
 | `GET /health` | none | Health check (`{"ok": true}`) |
-| `POST /run` | `GATEWAY_TOKEN` | Execute CLI args synchronously (`600s` timeout) or asynchronously (`"async": true`, returns `202 {"job": "<id>"}`) |
+| `POST /run` | `GATEWAY_TOKEN` | Execute CLI args synchronously (`600s` timeout) or asynchronously (`"async": true`, returns `202 {"job": "<id>"}`); optional `"stdin"` supported for `share ls -`, `share save -`, and `organize apply -` |
 | `GET /job/<id>` | `GATEWAY_TOKEN` | Poll async job status (`running`, `done`, `timeout`, `error`, `lost`) |
 | `GET /queue[?status=pending]` | `GATEWAY_TOKEN` | List friend anime/media requests |
 | `POST /queue` | `QUEUE_TOKEN` or `GATEWAY_TOKEN` | Submit `{who, text}` (caps: 50 pending, 10/user/day, 500 chars) |
@@ -28,7 +28,8 @@ All responses are JSON (`Cache-Control: no-store`).
 ### `/run` Safety Boundaries
 
 - Blocks `login`, `logout`, `config`, `skill`, `upload`, `serve`, `gateway`, `portal`, `share login`, `share logout`, `tmdb login`, and flags `--host`, `--data-dir`, `--listen`, `--strm-dir`, `--gateway-listen`.
-- Rejects control/format/surrogate/private-use/unassigned Unicode characters and caps argument count (`64`) and length (`1024`, or `4096` for URLs/magnets).
+- Allows multi-line 115 share text/codes (`\n`, `\r`, `\t`, up to 4096 chars) directly in `share ls` / `share save` arguments, OR via `"stdin"` (`share ls -`, `share save -`, `organize apply -`, up to 512 KiB).
+- Rejects control/format/surrogate/private-use/unassigned Unicode characters (outside standard whitespace) and caps argument count (`64`) and length (`1024`, or `4096` for URLs/magnets/share text).
 - Child CLI invocations run with a sanitized environment containing only the server's `LITEPAN_DATA_DIR` (never gateway tokens, portal secrets, or `LITEPAN_SECRET_KEY`).
 - Always use `"async": true` for long-running operations (`sub run --commit`, `offline add --wait`, `task publish` without `--detach`) to avoid Cloudflare 100s / sync timeouts.
 

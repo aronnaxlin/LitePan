@@ -40,6 +40,9 @@ func TestGatewayArgValidation(t *testing.T) {
 		{"ls", "/Animate/葬送的芙莉莲 (2023) {tmdb-209867}"},
 		{"offline", "add", "magnet:?xt=urn:btih:" + strings.Repeat("a", 40) + "&tr=" + strings.Repeat("x", 1500)},
 		{"share", "ls", "https://115cdn.com/s/swl7fq033r4?password=z128#"},
+		{"share", "save", "【115分享】哈利·波特\nhttps://115cdn.com/s/swl7fq033r4?password=z128#\n提取码：z128", "--to", "/云下载", "--json"},
+		{"share", "ls", "-", "--json"},
+		{"organize", "apply", "-", "--json"},
 		{"--skill", "organize"},
 		{"status", "--account", "2"},
 	}
@@ -75,6 +78,29 @@ func TestGatewayArgValidation(t *testing.T) {
 		if err == nil || code != tc.want {
 			t.Errorf("validateGatewayArgs(%v) got (%d, %v), want %d", tc.args, code, err, tc.want)
 		}
+	}
+
+	// Stdin validation: allowed only for share ls -, share save -, organize apply -
+	for _, okArgs := range [][]string{
+		{"share", "ls", "-", "--json"},
+		{"share", "save", "-", "--to", "/云下载", "--commit"},
+		{"organize", "apply", "-", "--commit"},
+	} {
+		if code, err := validateGatewayStdin(okArgs, "hello\nworld"); err != nil {
+			t.Errorf("validateGatewayStdin(%v) failed (%d): %v", okArgs, code, err)
+		}
+	}
+	for _, badArgs := range [][]string{
+		{"status"},
+		{"share", "ls", "https://115cdn.com/s/abc"},
+		{"organize", "apply", "/tmp/p.json"},
+	} {
+		if code, err := validateGatewayStdin(badArgs, "payload"); err == nil || code != http.StatusForbidden {
+			t.Errorf("validateGatewayStdin(%v) got (%d, %v), want 403", badArgs, code, err)
+		}
+	}
+	if _, err := parseShare("https://115cdn.com/s/swl7fq033r4?password=Z128#\n提取码：z128", ""); err != nil {
+		t.Fatalf("parseShare case-insensitive duplicate password failed: %v", err)
 	}
 }
 
