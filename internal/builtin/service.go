@@ -9,50 +9,236 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
+	"litepan/internal/automation"
 	"litepan/internal/buildinfo"
+	"litepan/internal/cache"
+	"litepan/internal/cacheretention"
 	"litepan/internal/domain"
+	"litepan/internal/embyproxy"
 	"litepan/internal/file"
+	"litepan/internal/mediaorganize"
+	"litepan/internal/offlinedownload"
+	"litepan/internal/playback"
+	"litepan/internal/settings"
 	"litepan/internal/store"
+	"litepan/internal/strm"
+	"litepan/internal/strmscrape"
+	"litepan/internal/upload"
 )
 
 type Request struct {
-	Command  string `json:"command"`
-	Account  int64  `json:"account"`
-	Text     string `json:"text,omitempty"`
-	Password string `json:"password,omitempty"`
-	CID      string `json:"cid,omitempty"`
-	To       string `json:"to,omitempty"`
-	Commit   bool   `json:"commit,omitempty"`
-	Refresh  bool   `json:"refresh,omitempty"`
+	Command  string          `json:"command"`
+	Account  int64           `json:"account"`
+	Text     string          `json:"text,omitempty"`
+	Password string          `json:"password,omitempty"`
+	CID      string          `json:"cid,omitempty"`
+	To       string          `json:"to,omitempty"`
+	Commit   bool            `json:"commit,omitempty"`
+	Refresh  bool            `json:"refresh,omitempty"`
+	Params   json.RawMessage `json:"params,omitempty"`
 }
 
 type Service struct {
-	Store     *store.Store
-	Files     *file.Service
-	Profile   func(context.Context, int64) (*domain.AccountProfile, error)
-	Cookies   *store.ShareCookies
-	transport http.RoundTripper
+	Store            *store.Store
+	CLIState         *store.CLIState
+	Files            *file.Service
+	Profile          func(context.Context, int64) (*domain.AccountProfile, error)
+	Cookies          *store.ShareCookies
+	Cache            *cache.Service
+	ListHits         *cache.HitTracker
+	Playback         *playback.Service
+	CacheRetention   *cacheretention.Service
+	Strm             *strm.Service
+	StrmScrape       *strmscrape.Service
+	EmbyProxy        *embyproxy.Service
+	OfflineDownloads *offlinedownload.Service
+	Uploads          *upload.Manager
+	MediaOrganize    *mediaorganize.Service
+	Automation       *automation.Service
+	Settings         *settings.Service
+
+	transport      http.RoundTripper
+	verifyAttempts int
+	verifyDelay    time.Duration
 }
 
 func (s *Service) Execute(ctx context.Context, r Request) (any, error) {
 	if r.Account <= 0 {
 		return nil, errors.New("账号 ID 必须是正整数")
 	}
-	if r.Commit && r.Command != "share save" {
-		return nil, errors.New("只有 share save 可以使用 --commit")
+	if r.Commit && !commandAllowsCommit(r.Command) {
+		return nil, errors.New("当前命令不支持 --commit")
 	}
 	switch r.Command {
-	case "share ls", "share save":
-		return s.share(ctx, r)
 	case "status":
 		return s.status(ctx, r)
+	// File commands
 	case "ls":
 		return s.list(ctx, r)
+	case "tree":
+		return s.tree(ctx, r)
+	case "find":
+		return s.find(ctx, r)
+	case "mkdir":
+		return s.mkdir(ctx, r)
+	case "mv":
+		return s.mv(ctx, r)
+	case "rename":
+		return s.rename(ctx, r)
+	case "rm":
+		return s.rm(ctx, r)
+	case "organize history":
+		return s.organizeHistory(ctx, r)
+	case "organize undo":
+		return s.organizeUndo(ctx, r)
+	// Share commands
+	case "share ls", "share save":
+		return s.share(ctx, r)
 	case "share login", "share logout":
 		return s.credentials(ctx, r)
+	// Cache commands
+	case "cache list":
+		return s.cacheList(ctx, r)
+	case "cache refresh":
+		return s.cacheRefresh(ctx, r)
+	case "cache stop":
+		return s.cacheStop(ctx, r)
+	case "cache stats":
+		return s.cacheStats(ctx, r)
+	case "cache clear":
+		return s.cacheClear(ctx, r)
+	// STRM & scrape commands
+	case "strm list":
+		return s.strmList(ctx, r)
+	case "strm run":
+		return s.strmRun(ctx, r)
+	case "strm stop":
+		return s.strmStop(ctx, r)
+	case "strm toggle":
+		return s.strmToggle(ctx, r)
+	case "strm settings":
+		return s.strmSettings(ctx, r)
+	case "strm dir-status":
+		return s.strmDirStatus(ctx, r)
+	case "strm generate-here":
+		return s.strmGenerateHere(ctx, r)
+	case "strm scrape run":
+		return s.strmScrapeRun(ctx, r)
+	case "strm scrape stop":
+		return s.strmScrapeStop(ctx, r)
+	case "strm scrape progress":
+		return s.strmScrapeProgress(ctx, r)
+	case "strm scrape items":
+		return s.strmScrapeItems(ctx, r)
+	case "strm scrape rematch":
+		return s.strmScrapeRematch(ctx, r)
+	case "strm scrape rescrape":
+		return s.strmScrapeRescrape(ctx, r)
+	case "strm scrape mark-normal":
+		return s.strmScrapeMarkNormal(ctx, r)
+	case "strm scrape reindex":
+		return s.strmScrapeReindex(ctx, r)
+	case "strm scrape settings":
+		return s.strmScrapeSettings(ctx, r)
+	// Emby commands
+	case "emby libraries":
+		return s.embyLibraries(ctx, r)
+	case "emby refresh":
+		return s.embyRefresh(ctx, r)
+	case "emby test":
+		return s.embyTest(ctx, r)
+	case "emby config":
+		return s.embyConfig(ctx, r)
+	// Task & Publish commands
+	case "task list":
+		return s.taskList(ctx, r)
+	case "task health":
+		return s.taskHealth(ctx, r)
+	case "task bindings":
+		return s.taskBindings(ctx, r)
+	case "task job", "task jobs":
+		return s.taskJob(ctx, r)
+	case "task pipeline":
+		return s.taskPipeline(ctx, r)
+	case "task publish":
+		return s.taskPublish(ctx, r)
+	// Offline download commands
+	case "offline caps":
+		return s.offlineCaps(ctx, r)
+	case "offline add":
+		return s.offlineAdd(ctx, r)
+	case "offline list":
+		return s.offlineList(ctx, r)
+	case "offline rm":
+		return s.offlineRM(ctx, r)
+	// Upload commands
+	case "upload probe":
+		return s.uploadProbe(ctx, r)
+	case "upload list":
+		return s.uploadList(ctx, r)
+	case "upload pause":
+		return s.uploadPause(ctx, r)
+	case "upload resume":
+		return s.uploadResume(ctx, r)
+	case "upload rm":
+		return s.uploadRM(ctx, r)
+	case "upload clean":
+		return s.uploadClean(ctx, r)
+	case "upload concurrency":
+		return s.uploadConcurrency(ctx, r)
 	default:
 		return nil, errors.New("未知命令")
+	}
+}
+
+func commandAllowsCommit(cmd string) bool {
+	switch cmd {
+	case "share save", "mkdir", "mv", "rename", "rm", "organize undo":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeParams(raw json.RawMessage, dst any) error {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil
+	}
+	return json.Unmarshal(raw, dst)
+}
+
+func mustMarshal(v any) json.RawMessage {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func redactSecrets(v any) any {
+	switch x := v.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, val := range x {
+			low := strings.ToLower(k)
+			if strings.Contains(low, "token") || strings.Contains(low, "secret") ||
+				strings.Contains(low, "password") || strings.Contains(low, "api_key") ||
+				strings.Contains(low, "cookie") {
+				if s, ok := val.(string); ok && s != "" {
+					out[k] = "***"
+					continue
+				}
+			}
+			out[k] = redactSecrets(val)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, item := range x {
+			out[i] = redactSecrets(item)
+		}
+		return out
+	default:
+		return v
 	}
 }
 
@@ -100,6 +286,9 @@ func (s *Service) share(ctx context.Context, r Request) (any, error) {
 
 func (s *Service) status(ctx context.Context, r Request) (any, error) {
 	info := map[string]any{"version": buildinfo.Version, "account_id": r.Account, "reachable": true, "share_cookie_configured": false}
+	if s.Store == nil {
+		return info, nil
+	}
 	acc, err := s.Store.Accounts.Get(ctx, r.Account)
 	if err != nil {
 		if ae, ok := domain.AsAppError(err); ok && ae.Code == domain.CodeNotFound {
@@ -111,39 +300,20 @@ func (s *Service) status(ctx context.Context, r Request) (any, error) {
 	if st, err := s.Store.AuthStates.Get(ctx, r.Account); err == nil {
 		info["auth_status"] = st.Status
 	}
-	cookie, err := s.Cookies.Get(ctx, r.Account)
-	if err != nil {
-		return nil, errors.New("无法解密分享凭据，请检查 LitePan 密钥")
+	if s.Cookies != nil {
+		cookie, err := s.Cookies.Get(ctx, r.Account)
+		if err != nil {
+			return nil, errors.New("无法解密分享凭据，请检查 LitePan 密钥")
+		}
+		info["share_cookie_configured"] = cookie != ""
 	}
-	info["share_cookie_configured"] = cookie != ""
 	return info, nil
 }
 
-func (s *Service) list(ctx context.Context, r Request) (any, error) {
-	acc, err := s.Store.Accounts.Get(ctx, r.Account)
-	if err != nil || !acc.IsActive {
-		return nil, errors.New("账号不存在或已禁用")
-	}
-	id, err := s.directory(ctx, acc, r.Text, r.Refresh)
-	if err != nil {
-		return nil, err
-	}
-	entries, err := s.Files.List(ctx, r.Account, id, r.Refresh)
-	if err != nil {
-		return nil, errors.New("无法读取目录，请检查账号授权和路径")
-	}
-	items := make([]Item, 0, len(entries))
-	for _, e := range entries {
-		item := Item{ID: e.ID, Name: e.Name, Size: e.Size, IsDir: e.IsDir}
-		if !e.ModTime.IsZero() {
-			item.ModTime = e.ModTime.Format("2006-01-02T15:04:05Z07:00")
-		}
-		items = append(items, item)
-	}
-	return map[string]any{"path": r.Text, "parent_id": id, "count": len(items), "items": items}, nil
-}
-
 func (s *Service) credentials(ctx context.Context, r Request) (any, error) {
+	if s.Cookies == nil {
+		return nil, errors.New("分享凭据存储未就绪")
+	}
 	var cookie string
 	if r.Command == "share login" {
 		if _, err := s.account(ctx, r.Account); err != nil {
@@ -169,16 +339,12 @@ func (s *Service) account(ctx context.Context, id int64) (*domain.Account, error
 }
 
 func (s *Service) directory(ctx context.Context, acc *domain.Account, path string, refresh bool) (string, error) {
-	var cfg struct {
-		Root string `json:"root_folder_id"`
+	rootID, err := s.accountRoot(acc)
+	if err != nil {
+		return "", err
 	}
-	if acc.DriverType == "115_open" && acc.Config != "" && json.Unmarshal([]byte(acc.Config), &cfg) != nil {
-		return "", errors.New("账号根目录配置无效")
-	}
-	if cfg.Root == "" && acc.DriverType == "115_open" {
-		cfg.Root = "0"
-	}
-	id, err := s.Files.DirectoryID(ctx, acc.ID, cfg.Root, path, refresh)
+	norm := normalizePath(path)
+	id, err := s.Files.DirectoryID(ctx, acc.ID, rootID, norm, refresh)
 	if err != nil {
 		return "", errors.New("无法定位目标目录，请检查路径和账号授权")
 	}

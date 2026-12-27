@@ -130,8 +130,27 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 	if err != nil {
 		return nil, err
 	}
+	cliState := store.NewCLIState(st.db)
 	router := api.NewRouter(api.Deps{
-		CLI:               &builtin.Service{Store: st.store, Files: svc.files, Profile: svc.accountProfile.Refresh, Cookies: cookies},
+		CLI: &builtin.Service{
+			Store:            st.store,
+			CLIState:         cliState,
+			Files:            svc.files,
+			Profile:          svc.accountProfile.Refresh,
+			Cookies:          cookies,
+			Cache:            core.cache,
+			ListHits:         core.listHits,
+			Playback:         svc.playback,
+			CacheRetention:   svc.cacheRetention,
+			Strm:             svc.strm,
+			StrmScrape:       svc.strmScrape,
+			EmbyProxy:        svc.embyProxy,
+			OfflineDownloads: svc.offlineDownloads,
+			Uploads:          svc.uploads,
+			MediaOrganize:    svc.mediaOrganize,
+			Automation:       svc.automation,
+			Settings:         st.settings,
+		},
 		Logs:              logs,
 		AccountSvc:        svc.account,
 		AccountProfile:    svc.accountProfile,

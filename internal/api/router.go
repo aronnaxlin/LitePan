@@ -206,6 +206,7 @@ func NewRouter(d Deps) http.Handler {
 	r.Route("/api", func(r chi.Router) {
 		if d.CLI != nil {
 			r.Post("/cli", h.cliHandler(d.CLI))
+			r.Post("/cli/upload", h.cliUploadHandler())
 		}
 		r.Get("/internal/cover-source/{token}", h.coverExtractSource)
 		r.Get("/health", h.health)

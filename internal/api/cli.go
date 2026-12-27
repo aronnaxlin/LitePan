@@ -8,11 +8,23 @@ import (
 	"litepan/internal/domain"
 )
 
+func (h *Handler) cliAuthGate(next http.HandlerFunc) http.HandlerFunc {
+	remote := h.requireAdmin(next)
+	return func(w http.ResponseWriter, r *http.Request) {
+		// Trust only the owner-only Unix listener, never a header or a loopback address.
+		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); local {
+			next(w, r)
+			return
+		}
+		remote.ServeHTTP(w, r)
+	}
+}
+
 func (h *Handler) cliHandler(s *builtin.Service) http.HandlerFunc {
-	run := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return h.cliAuthGate(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		var req builtin.Request
-		r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
+		r.Body = http.MaxBytesReader(w, r.Body, 4<<20)
 		if r.Header.Get("Content-Type") != "application/json" || decodeJSON(r, &req) != nil {
 			writeErr(w, domain.Errorf(domain.CodeValidation, "无效的 CLI 请求"))
 			return
@@ -28,13 +40,15 @@ func (h *Handler) cliHandler(s *builtin.Service) http.HandlerFunc {
 		}
 		writeOK(w, data)
 	})
-	remote := h.requireAdmin(run)
-	return func(w http.ResponseWriter, r *http.Request) {
-		// Trust only the owner-only Unix listener, never a header or a loopback address.
-		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); local {
-			run(w, r)
+}
+
+func (h *Handler) cliUploadHandler() http.HandlerFunc {
+	return h.cliAuthGate(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if h.uploads == nil {
+			writeErr(w, domain.Errf(domain.CodeNotImplement))
 			return
 		}
-		remote.ServeHTTP(w, r)
-	}
+		h.createUploadTask(w, r)
+	})
 }

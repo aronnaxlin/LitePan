@@ -22,6 +22,13 @@ func TestCLIRequiresAdminOverTCP(t *testing.T) {
 	if res.Code != http.StatusUnauthorized {
 		t.Fatalf("got %d", res.Code)
 	}
+	upReq := httptest.NewRequest("POST", "http://localhost/api/cli/upload", nil)
+	upReq.Header.Set("X-Forwarded-For", "127.0.0.1")
+	upRes := httptest.NewRecorder()
+	h.cliUploadHandler()(upRes, upReq)
+	if upRes.Code != http.StatusUnauthorized {
+		t.Fatalf("upload over TCP got %d", upRes.Code)
+	}
 }
 
 func Test115AccountHidesAuthFields(t *testing.T) {
