@@ -1,6 +1,7 @@
 package strmscrape
 
 import (
+	"database/sql"
 	"os"
 	"path/filepath"
 	"testing"
@@ -222,5 +223,57 @@ func TestRelUnderAbsRootWithRelativeFull(t *testing.T) {
 	want := filepath.ToSlash(filepath.Join("航海王 (1999)", "poster.jpg"))
 	if filepath.ToSlash(got) != want {
 		t.Fatalf("relUnder=%q want %q（绝对 root + 相对 full 不应退化成 basename）", got, want)
+	}
+}
+
+func TestEnsureIndexSchemaMigratesLegacyManualDone(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "legacy.sqlite")
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	// Create pre-v1.0.0 items table missing manual_done.
+	if _, err := db.Exec(`
+CREATE TABLE items (
+  id TEXT PRIMARY KEY,
+  rel_dir TEXT NOT NULL DEFAULT '',
+  strm_name TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',
+  year INTEGER,
+  media_type TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  has_nfo INTEGER NOT NULL DEFAULT 0,
+  has_poster INTEGER NOT NULL DEFAULT 0,
+  has_pending INTEGER NOT NULL DEFAULT 0,
+  tmdb_id TEXT NOT NULL DEFAULT '',
+  poster_rel TEXT NOT NULL DEFAULT '',
+  folder_name TEXT NOT NULL DEFAULT '',
+  file_count INTEGER NOT NULL DEFAULT 0,
+  ep_local INTEGER NOT NULL DEFAULT 0,
+  ep_tmdb INTEGER NOT NULL DEFAULT 0,
+  ep_scraped INTEGER NOT NULL DEFAULT 0,
+  tv_state TEXT NOT NULL DEFAULT '',
+  added_at TEXT NOT NULL DEFAULT ''
+);
+INSERT INTO items(id, title) VALUES('legacy-1', 'Old Show');
+`); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ensureIndexSchema(db); err != nil {
+		t.Fatalf("ensureIndexSchema migration failed: %v", err)
+	}
+	// Idempotent second call
+	if err := ensureIndexSchema(db); err != nil {
+		t.Fatalf("ensureIndexSchema second call failed: %v", err)
+	}
+	var manualDone int
+	if err := db.QueryRow(`SELECT manual_done FROM items WHERE id = 'legacy-1'`).Scan(&manualDone); err != nil {
+		t.Fatalf("manual_done column query failed: %v", err)
+	}
+	if manualDone != 0 {
+		t.Fatalf("manual_done=%d want 0", manualDone)
 	}
 }

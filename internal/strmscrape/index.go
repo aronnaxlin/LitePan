@@ -98,7 +98,42 @@ CREATE TABLE IF NOT EXISTS items (
   added_at TEXT NOT NULL DEFAULT ''
 );
 `)
-	return err
+	if err != nil {
+		return err
+	}
+	return ensureItemsColumns(db)
+}
+
+func ensureItemsColumns(db *sql.DB) error {
+	rows, err := db.Query(`PRAGMA table_info(items)`)
+	if err != nil {
+		return err
+	}
+	cols := map[string]bool{}
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull, pk int
+		var dflt sql.NullString
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		cols[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+
+	// Upgrade pre-v1.0.0 strmscrape index databases that were created before manual_done existed.
+	if !cols["manual_done"] {
+		if _, err := db.Exec(`ALTER TABLE items ADD COLUMN manual_done INTEGER NOT NULL DEFAULT 0`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Service) indexFileExists(taskID int64) bool {
