@@ -29,6 +29,13 @@ func TestCLIRequiresAdminOverTCP(t *testing.T) {
 	if upRes.Code != http.StatusUnauthorized {
 		t.Fatalf("upload over TCP got %d", upRes.Code)
 	}
+	tmdbReq := httptest.NewRequest("POST", "http://localhost/api/cli", strings.NewReader(`{"command":"tmdb login","account":1,"text":"tok"}`))
+	tmdbReq.Header.Set("Content-Type", "application/json")
+	tmdbRes := httptest.NewRecorder()
+	h.cliHandler(&builtin.Service{})(tmdbRes, tmdbReq)
+	if tmdbRes.Code != http.StatusUnauthorized {
+		t.Fatalf("tmdb login over TCP got %d", tmdbRes.Code)
+	}
 }
 
 func Test115AccountHidesAuthFields(t *testing.T) {

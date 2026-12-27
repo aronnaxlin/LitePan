@@ -986,6 +986,16 @@ func (s *Service) runStrmAndWait(ctx context.Context, taskID int64, timeout time
 func (s *Service) taskPipeline(ctx context.Context, r Request) (any, error) {
 	var p pipelineParams
 	_ = decodeParams(r.Params, &p)
+	cliCfg := s.loadCLIConfig(ctx)
+	if p.CacheConfigID <= 0 {
+		p.CacheConfigID = cliCfg.PipelineCacheConfig
+	}
+	if p.StrmTaskID <= 0 {
+		p.StrmTaskID = cliCfg.PipelineStrmTask
+	}
+	if p.Library == "" {
+		p.Library = cliCfg.PipelineEmbyLibrary
+	}
 	if p.Timeout <= 0 {
 		p.Timeout = 900
 	}

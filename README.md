@@ -1,6 +1,6 @@
 <a name="readme-top"></a>
 
-> **此分支基于 LitePan v1.0.0，新增内置 CLI（阶段 1 + 阶段 2）。** 运行 `litepan --help` 查看命令。
+> **此分支基于 LitePan v1.0.0，内置完整 CLI（涵盖原 `litepan-cli` 全部能力及 115 分享、Agent Skill）。** 运行 `litepan --help` 或 `litepan --skill` 查看。
 > 详见[构建、凭据和内置 CLI 说明](docs/builtin-cli.md)。下方上游发布的镜像不包含本分支改动。
 
 <div align="center">

@@ -29,8 +29,8 @@ func (h *Handler) cliHandler(s *builtin.Service) http.HandlerFunc {
 			writeErr(w, domain.Errorf(domain.CodeValidation, "无效的 CLI 请求"))
 			return
 		}
-		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); !local && (req.Command == "share login" || req.Command == "share logout") {
-			writeErr(w, domain.Errorf(domain.CodePermissionDenied, "分享凭据只能在服务端本机管理"))
+		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); !local && (req.Command == "share login" || req.Command == "share logout" || req.Command == "tmdb login") {
+			writeErr(w, domain.Errorf(domain.CodePermissionDenied, "敏感凭据只能在服务端本机管理"))
 			return
 		}
 		data, err := s.Execute(r.Context(), req)

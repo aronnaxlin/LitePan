@@ -59,9 +59,11 @@ type Service struct {
 	Automation       *automation.Service
 	Settings         *settings.Service
 
-	transport      http.RoundTripper
-	verifyAttempts int
-	verifyDelay    time.Duration
+	transport       http.RoundTripper
+	tmdbTransport   http.RoundTripper
+	sourceTransport http.RoundTripper
+	verifyAttempts  int
+	verifyDelay     time.Duration
 }
 
 func (s *Service) Execute(ctx context.Context, r Request) (any, error) {
@@ -89,10 +91,72 @@ func (s *Service) Execute(ctx context.Context, r Request) (any, error) {
 		return s.rename(ctx, r)
 	case "rm":
 		return s.rm(ctx, r)
-	case "organize history":
+	case "organize history", "organize journal":
 		return s.organizeHistory(ctx, r)
 	case "organize undo":
 		return s.organizeUndo(ctx, r)
+	case "organize plan":
+		return s.organizePlan(ctx, r)
+	case "organize apply":
+		return s.organizeApply(ctx, r)
+	// Media & TMDB commands
+	case "scan":
+		return s.mediaScan(ctx, r)
+	case "doctor":
+		return s.mediaDoctor(ctx, r)
+	case "intake":
+		return s.mediaIntake(ctx, r)
+	case "explain":
+		return s.mediaExplain(ctx, r)
+	case "tmdb search":
+		return s.tmdbSearch(ctx, r)
+	case "tmdb show":
+		return s.tmdbShow(ctx, r)
+	case "tmdb season":
+		return s.tmdbSeason(ctx, r)
+	case "tmdb name":
+		return s.tmdbName(ctx, r)
+	case "tmdb langs":
+		return s.tmdbLangs(ctx, r)
+	case "tmdb login":
+		return s.tmdbLogin(ctx, r)
+	// Resource source & anime fetcher commands
+	case "source list":
+		return s.sourceList(ctx, r)
+	case "source enable", "source disable":
+		return s.sourceToggle(ctx, r)
+	case "source set":
+		return s.sourceSet(ctx, r)
+	case "source register":
+		return s.sourceRegister(ctx, r)
+	case "source unregister":
+		return s.sourceUnregister(ctx, r)
+	case "source health":
+		return s.sourceHealth(ctx, r)
+	case "source search":
+		return s.sourceSearch(ctx, r)
+	case "anime search":
+		return s.animeSearch(ctx, r)
+	case "anime resolve":
+		return s.animeResolve(ctx, r)
+	case "anime health":
+		return s.animeHealth(ctx, r)
+	// Subscription commands
+	case "sub list":
+		return s.subList(ctx, r)
+	case "sub add":
+		return s.subAdd(ctx, r)
+	case "sub remove":
+		return s.subRemove(ctx, r)
+	case "sub check":
+		return s.subCheck(ctx, r)
+	case "sub run":
+		return s.subRun(ctx, r)
+	case "sub record":
+		return s.subRecord(ctx, r)
+	// CLI configuration
+	case "config":
+		return s.cliConfigCmd(ctx, r)
 	// Share commands
 	case "share ls", "share save":
 		return s.share(ctx, r)
@@ -195,7 +259,7 @@ func (s *Service) Execute(ctx context.Context, r Request) (any, error) {
 
 func commandAllowsCommit(cmd string) bool {
 	switch cmd {
-	case "share save", "mkdir", "mv", "rename", "rm", "organize undo":
+	case "share save", "mkdir", "mv", "rename", "rm", "organize undo", "organize apply", "sub run":
 		return true
 	default:
 		return false

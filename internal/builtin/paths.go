@@ -314,6 +314,11 @@ func domainFileToItem(e domain.FileItem) Item {
 func (s *Service) verifyConfig() (attempts int, delay time.Duration) {
 	attempts = s.verifyAttempts
 	if attempts <= 0 {
+		if cfg := s.loadCLIConfig(context.Background()); cfg.VerifyAttempts > 0 {
+			attempts = cfg.VerifyAttempts
+		}
+	}
+	if attempts <= 0 {
 		attempts = 12
 	}
 	delay = s.verifyDelay

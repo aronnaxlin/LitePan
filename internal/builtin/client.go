@@ -20,52 +20,6 @@ import (
 	"litepan/internal/offlinedownload"
 )
 
-const usage = `litepan [serve] [--listen :5211] [--data-dir PATH] [--strm-dir PATH]
-litepan status
-
-文件操作（写操作默认预演，加 --commit 才执行并记入流水账）:
-  litepan ls [PATH] [--id ID] [--refresh] [--dirs] [--parse]
-  litepan tree [PATH] [--depth N] [--refresh]
-  litepan find KEYWORD [--under PATH] [--depth N] [--dirs]
-  litepan mkdir PATH [--commit]
-  litepan mv SOURCE DEST [--id ID] [--as NAME] [--no-create] [--commit]
-  litepan rename PATH NEW_NAME [--id ID] [--commit]
-  litepan rm PATH... [--commit]
-  litepan organize history [--limit N]
-  litepan organize undo [JOURNAL_ID] [--commit]
-
-115 分享:
-  litepan share ls TEXT|- [--password CODE] [--cid ID]
-  litepan share save TEXT|- --to /目录 [--password CODE] [--commit]
-  litepan share login      从管道读取 Cookie，只能在服务端本机执行
-  litepan share logout     清除服务端保存的分享 Cookie
-
-缓存 / STRM / 刮削 / Emby / 发布:
-  litepan cache list | refresh ID | stop ID | stats | clear [--yes]
-  litepan strm list | run ID [--mode auto|full|branch] [--wait] | stop ID | toggle ID
-  litepan strm settings [--set-base-url URL] | dir-status PATH | generate-here PATH
-  litepan strm scrape run --task ID [--write-mode MODE] [--wait] | stop | progress
-  litepan strm scrape items --task ID [--status S] [-k KW] [--media-type T] [--limit N] [--offset N]
-  litepan strm scrape rematch ITEM --tmdb ID --task ID [--type tv|movie] [--title T] [--year Y]
-  litepan strm scrape rescrape ITEM --task ID | mark-normal ITEM --task ID | reindex --task ID | settings
-  litepan emby libraries [--config-id ID] | refresh [-l ID] [--mode M] [--config-id ID] | test | config
-  litepan task list | health | job [ID] | jobs [--limit N]
-  litepan task bindings [list | set PATH LIB_ID [--config-id ID] | rm PATH]
-  litepan task publish PATH... [--emby-library ID] [--skip-strm] [--skip-scrape] [--skip-emby] [--detach] [--timeout 900]
-  litepan task pipeline [--strm-task ID] [--cache-config ID] [--emby-library ID] [--skip-scrape] [--skip-emby]
-
-离线与上传:
-  litepan offline caps | list [--refresh] | rm TASK_ID...
-  litepan offline add URL... [--dest PATH] [--provider native|builtin] [--wait] [--timeout 1800]
-  litepan offline wait TASK_ID... [--timeout 1800]
-  litepan upload add SRC... --dest PATH [-r] [--flat] [--name N] [--on-conflict overwrite|skip|rename] [--commit]
-  litepan upload list [--status S] [--active] [--all] [--limit N]
-  litepan upload pause|resume|rm TASK_ID... [--delete-file] | clean [--status S] [--all] | concurrency [N]
-
-通用选项（可放任意位置）:
-  --account ID（默认 1）  --json  --quiet/-q  --host https://...（默认本机 Unix Socket）
-`
-
 type cliInvocation struct {
 	Req         Request
 	Host        string
@@ -76,6 +30,29 @@ type cliInvocation struct {
 	OfflineWait []string
 	UploadAdd   *uploadAddOpts
 	ConfirmYes  bool
+
+	// Phase 3 & 4 client-side / hybrid fields
+	PlanOutFile      string
+	ValidatePlanFile string
+	ApplyPlanFile    string
+	ApplyVerify      bool
+	ApplyKeepGoing   bool
+	ApplyPublish     bool
+	ApplyDetach      bool
+	ApplyTitle       string
+	ExplainOffline   *explainParams
+	LoginOpts        *loginOpts
+	LogoutOnly       bool
+	SkillAction      string // list | install | status
+	SkillTarget      string
+	SkillStub        bool
+	SkillForce       bool
+	SkillRoots       []string
+	ConfigSetHost    *string
+	ConfigClearHost  bool
+	ConfigSetAccount *int64
+	ConfigServerMut  bool
+	TMDBTokenFlag    string
 }
 
 func parse(args []string) (Request, string, error) {
@@ -93,6 +70,17 @@ type flagScanner struct {
 	positional []string
 }
 
+func isFlagToken(a string) bool {
+	if len(a) <= 1 || a[0] != '-' {
+		return false
+	}
+	// Treat negative numbers like -2 as values rather than flags.
+	if a[1] >= '0' && a[1] <= '9' {
+		return false
+	}
+	return true
+}
+
 func scanFlags(args []string, valued map[string]bool) (*flagScanner, error) {
 	fs := &flagScanner{
 		boolFlags: map[string]bool{},
@@ -104,7 +92,7 @@ func scanFlags(args []string, valued map[string]bool) (*flagScanner, error) {
 			fs.positional = append(fs.positional, args[i+1:]...)
 			break
 		}
-		if a == "-" || !strings.HasPrefix(a, "-") {
+		if !isFlagToken(a) {
 			fs.positional = append(fs.positional, a)
 			continue
 		}
@@ -120,7 +108,7 @@ func scanFlags(args []string, valued map[string]bool) (*flagScanner, error) {
 		}
 		if valued[a] {
 			i++
-			if i >= len(args) || args[i] == "" || (strings.HasPrefix(args[i], "-") && args[i] != "-") {
+			if i >= len(args) || args[i] == "" || isFlagToken(args[i]) {
 				return nil, fmt.Errorf("选项 %s 缺少参数值", a)
 			}
 			fs.valFlags[a] = append(fs.valFlags[a], args[i])
@@ -183,22 +171,55 @@ var allValuedFlags = map[string]bool{
 	"--strm-task": true, "--cache-config": true, "--emby-library": true,
 	"--dest": true, "--provider": true,
 	"--name": true, "--on-conflict": true, "--include": true, "--exclude": true, "--interval": true, "--retry": true,
+	// Phase 3 & 4 valued flags
+	"--lang": true, "--language": true, "--season": true, "-s": true, "--ext": true, "--token": true,
+	"--severity": true, "--ignore": true, "--min-size-mb": true,
+	"--out": true, "-o": true,
+	"--category": true, "-c": true, "--page": true, "--sort-by": true, "--unset": true,
+	"--kind": true, "--target": true, "--categories": true, "--description": true,
+	"--source": true, "--scope-pages": true, "--filter": true, "--group-by": true, "--format": true,
+	"--rss": true, "--subgroup": true, "--episode-offset": true, "--proxy": true, "--hash": true, "--ep": true, "--episode": true,
+	"--username": true, "-u": true, "--code": true,
+	"--root":     true,
+	"--set-host": true, "--set-account": true, "--set-fetcher": true, "--set-verify-attempts": true,
+	"--set-pipeline-cache": true, "--set-pipeline-strm": true, "--set-pipeline-emby": true,
+	"--add-ignore": true, "--remove-ignore": true,
 }
 
 func parseCLI(args []string) (*cliInvocation, error) {
-	fs, err := scanFlags(args, allValuedFlags)
+	// Note: "explain TARGET --name" uses --name as a boolean flag, whereas "upload add --name N" uses --name as a valued flag.
+	valued := allValuedFlags
+	if len(args) > 0 && args[0] == "explain" {
+		valued = make(map[string]bool, len(allValuedFlags))
+		for k, v := range allValuedFlags {
+			if k != "--name" {
+				valued[k] = v
+			}
+		}
+	}
+
+	fs, err := scanFlags(args, valued)
 	if err != nil {
 		return nil, err
 	}
+
+	rc := loadRemoteConfig()
 	inv := &cliInvocation{
-		Host:  os.Getenv("LITEPAN_HOST"),
+		Host:  firstNonEmpty(os.Getenv("LITEPAN_HOST"), rc.Host),
 		JSON:  fs.has("--json"),
 		Quiet: fs.has("--quiet", "-q"),
 	}
 	if h := fs.last("--host"); h != "" {
-		inv.Host = h
+		if h == "local" {
+			inv.Host = ""
+		} else {
+			inv.Host = h
+		}
 	}
 	accStr := os.Getenv("LITEPAN_ACCOUNT_ID")
+	if accStr == "" && rc.AccountID > 0 {
+		accStr = strconv.FormatInt(rc.AccountID, 10)
+	}
 	if accStr == "" {
 		accStr = "1"
 	}
@@ -245,6 +266,16 @@ func parseCLI(args []string) (*cliInvocation, error) {
 		}
 		return v, nil
 	}
+	parseOptIntPtr := func(raw string) (*int, error) {
+		if raw == "" {
+			return nil, nil
+		}
+		v, err := strconv.Atoi(raw)
+		if err != nil {
+			return nil, fmt.Errorf("无效整数参数：%s", raw)
+		}
+		return &v, nil
+	}
 	parseInt64Arg := func(raw, label string) (int64, error) {
 		v, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || v <= 0 {
@@ -262,6 +293,212 @@ func parseCLI(args []string) (*cliInvocation, error) {
 			return nil, errors.New("status 不接受额外参数")
 		}
 		inv.Req.Command = "status"
+
+	case "login":
+		if err := allow(nil, []string{"--username", "-u", "--password", "-p", "--code"}); err != nil || len(rest) != 0 {
+			return nil, errors.New("用法：litepan login --host https://... [-u USER] [-p PASS] [--code CODE]")
+		}
+		inv.Req.Command = "login"
+		inv.LoginOpts = &loginOpts{
+			Host:     inv.Host,
+			Username: fs.last("--username", "-u"),
+			Password: fs.last("--password", "-p"),
+			Code:     fs.last("--code"),
+			Account:  inv.Req.Account,
+		}
+
+	case "logout":
+		if err := allow(nil, nil); err != nil || len(rest) != 0 {
+			return nil, errors.New("logout 不接受额外参数")
+		}
+		inv.Req.Command = "logout"
+		inv.LogoutOnly = true
+
+	case "config":
+		if err := allow(
+			[]string{"--clear-host"},
+			[]string{
+				"--set-host", "--set-account", "--set-fetcher", "--set-verify-attempts",
+				"--set-pipeline-cache", "--set-pipeline-strm", "--set-pipeline-emby",
+				"--add-ignore", "--remove-ignore",
+			},
+		); err != nil || len(rest) != 0 {
+			return nil, errors.New("用法：litepan config [--set-host URL] [--clear-host] [--set-account ID] [--set-fetcher URL] [--add-ignore PAT] [--remove-ignore PAT]")
+		}
+		inv.Req.Command = "config"
+		if h := fs.last("--set-host"); h != "" {
+			if h == "local" {
+				inv.ConfigClearHost = true
+			} else {
+				inv.ConfigSetHost = &h
+			}
+		}
+		if fs.has("--clear-host") {
+			inv.ConfigClearHost = true
+		}
+		if a := fs.last("--set-account"); a != "" {
+			id, err := parseInt64Arg(a, "--set-account")
+			if err != nil {
+				return nil, err
+			}
+			inv.ConfigSetAccount = &id
+		}
+		var cp cliConfigParams
+		if v := fs.last("--set-fetcher"); v != "" {
+			cp.FetcherBase = &v
+			inv.ConfigServerMut = true
+		}
+		if v := fs.last("--set-verify-attempts"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return nil, errors.New("--set-verify-attempts 必须是非负整数")
+			}
+			cp.VerifyAttempts = &n
+			inv.ConfigServerMut = true
+		}
+		if v := fs.last("--set-pipeline-cache"); v != "" {
+			id, err := parseInt64Arg(v, "--set-pipeline-cache")
+			if err != nil {
+				return nil, err
+			}
+			cp.PipelineCacheConfig = &id
+			inv.ConfigServerMut = true
+		}
+		if v := fs.last("--set-pipeline-strm"); v != "" {
+			id, err := parseInt64Arg(v, "--set-pipeline-strm")
+			if err != nil {
+				return nil, err
+			}
+			cp.PipelineStrmTask = &id
+			inv.ConfigServerMut = true
+		}
+		if v := fs.last("--set-pipeline-emby"); v != "" {
+			cp.PipelineEmbyLibrary = &v
+			inv.ConfigServerMut = true
+		}
+		if add := fs.all("--add-ignore"); len(add) > 0 {
+			cp.AddIgnore = add
+			inv.ConfigServerMut = true
+		}
+		if rm := fs.all("--remove-ignore"); len(rm) > 0 {
+			cp.RemoveIgnore = rm
+			inv.ConfigServerMut = true
+		}
+		inv.Req.Params = mustMarshal(cp)
+
+	case "skill":
+		if len(rest) == 0 {
+			return nil, errors.New("用法：litepan skill list|install|status")
+		}
+		sub, subRest := rest[0], rest[1:]
+		inv.Req.Command = "skill " + sub
+		inv.SkillAction = sub
+		switch sub {
+		case "list":
+			if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+				return nil, errors.New("用法：litepan skill list")
+			}
+		case "install":
+			if err := allow([]string{"--stub", "--force"}, nil); err != nil || len(subRest) > 1 {
+				return nil, errors.New("用法：litepan skill install [TARGET_DIR] [--stub] [--force]")
+			}
+			if len(subRest) == 1 {
+				inv.SkillTarget = subRest[0]
+			}
+			inv.SkillStub = fs.has("--stub")
+			inv.SkillForce = fs.has("--force")
+		case "status":
+			if err := allow(nil, []string{"--root"}); err != nil || len(subRest) != 0 {
+				return nil, errors.New("用法：litepan skill status [--root DIR]...")
+			}
+			inv.SkillRoots = fs.all("--root")
+		default:
+			return nil, errors.New("未知 skill 子命令，支持 list / install / status")
+		}
+
+	case "scan":
+		if err := allow([]string{"--untagged-only", "--summary", "--refresh"}, []string{"--depth", "-d", "--ignore"}); err != nil || len(rest) != 1 {
+			return nil, errors.New("用法：litepan scan LIBRARY [--depth N] [--untagged-only] [--summary] [--ignore PAT] [--refresh]")
+		}
+		depth, err := parseIntOpt(fs.last("--depth", "-d"), 3)
+		if err != nil || depth < 1 {
+			return nil, errors.New("--depth 必须是正整数")
+		}
+		inv.Req.Command = "scan"
+		inv.Req.Refresh = fs.has("--refresh")
+		inv.Req.Params = mustMarshal(scanParams{
+			Library:      rest[0],
+			Depth:        depth,
+			UntaggedOnly: fs.has("--untagged-only"),
+			Summary:      fs.has("--summary"),
+			Ignore:       fs.all("--ignore"),
+		})
+
+	case "doctor":
+		if err := allow([]string{"--verify-tmdb", "--refresh"}, []string{"--severity", "-s", "--ignore"}); err != nil {
+			return nil, err
+		}
+		sev := fs.last("--severity", "-s")
+		if sev != "" && sev != "error" && sev != "warn" && sev != "info" {
+			return nil, errors.New("--severity 只能是 error、warn 或 info")
+		}
+		inv.Req.Command = "doctor"
+		inv.Req.Refresh = fs.has("--refresh")
+		inv.Req.Params = mustMarshal(doctorParams{
+			Libraries:  rest,
+			Severity:   sev,
+			Ignore:     fs.all("--ignore"),
+			VerifyTMDB: fs.has("--verify-tmdb"),
+		})
+
+	case "intake":
+		if err := allow([]string{"--show-skipped", "--no-descend", "--refresh"}, []string{"--min-size-mb"}); err != nil || len(rest) != 1 {
+			return nil, errors.New("用法：litepan intake STAGING [--show-skipped] [--min-size-mb N] [--no-descend] [--refresh]")
+		}
+		minMB, err := parseIntOpt(fs.last("--min-size-mb"), 0)
+		if err != nil || minMB < 0 {
+			return nil, errors.New("--min-size-mb 必须是非负整数")
+		}
+		descend := !fs.has("--no-descend")
+		inv.Req.Command = "intake"
+		inv.Req.Refresh = fs.has("--refresh")
+		inv.Req.Params = mustMarshal(intakeParams{
+			Staging:     rest[0],
+			ShowSkipped: fs.has("--show-skipped"),
+			MinSizeMB:   minMB,
+			Descend:     &descend,
+		})
+
+	case "explain":
+		if err := allow([]string{"--name"}, nil); err != nil || len(rest) != 1 {
+			return nil, errors.New("用法：litepan explain TARGET [--name]")
+		}
+		ep := explainParams{Target: rest[0], AsName: fs.has("--name")}
+		inv.Req.Command = "explain"
+		inv.Req.Params = mustMarshal(ep)
+		if ep.AsName {
+			inv.ExplainOffline = &ep
+		}
+
+	case "tmdb":
+		if err := parseTMDB(fs, rest, inv, allow, parseIntOpt, parseOptIntPtr); err != nil {
+			return nil, err
+		}
+
+	case "source":
+		if err := parseSource(fs, rest, inv, allow, parseIntOpt); err != nil {
+			return nil, err
+		}
+
+	case "anime":
+		if err := parseAnime(fs, rest, inv, allow, parseIntOpt); err != nil {
+			return nil, err
+		}
+
+	case "sub":
+		if err := parseSub(fs, rest, inv, allow, parseIntOpt, parseOptIntPtr); err != nil {
+			return nil, err
+		}
 
 	case "ls":
 		if err := allow([]string{"--refresh", "--dirs", "--parse"}, []string{"--id"}); err != nil || len(rest) > 1 {
@@ -361,10 +598,51 @@ func parseCLI(args []string) (*cliInvocation, error) {
 
 	case "organize":
 		if len(rest) == 0 {
-			return nil, errors.New("用法：litepan organize history|undo")
+			return nil, errors.New("用法：litepan organize plan|validate|apply|history|journal|undo")
 		}
 		switch rest[0] {
-		case "history":
+		case "plan":
+			if err := allow([]string{"--only-untagged", "--refresh"}, []string{"--out", "-o", "--library", "--depth", "-d", "--ignore"}); err != nil || len(rest) != 2 {
+				return nil, errors.New("用法：litepan organize plan SOURCE [-o FILE] [--library PATH] [--depth N] [--only-untagged]")
+			}
+			depth, err := parseIntOpt(fs.last("--depth", "-d"), 3)
+			if err != nil || depth < 1 {
+				return nil, errors.New("--depth 必须是正整数")
+			}
+			inv.Req.Command = "organize plan"
+			inv.Req.Refresh = fs.has("--refresh")
+			inv.PlanOutFile = fs.last("--out", "-o")
+			inv.Req.Params = mustMarshal(organizePlanParams{
+				Source:       rest[1],
+				Library:      fs.last("--library"),
+				Depth:        depth,
+				OnlyUntagged: fs.has("--only-untagged"),
+				Ignore:       fs.all("--ignore"),
+			})
+		case "validate":
+			if err := allow(nil, nil); err != nil || len(rest) != 2 {
+				return nil, errors.New("用法：litepan organize validate FILE")
+			}
+			inv.Req.Command = "organize validate"
+			inv.ValidatePlanFile = rest[1]
+		case "apply":
+			if err := allow([]string{"--commit", "--no-verify", "--keep-going", "--publish", "--detach"}, []string{"--title", "--timeout"}); err != nil || len(rest) != 2 {
+				return nil, errors.New("用法：litepan organize apply FILE [--commit] [--no-verify] [--keep-going] [--publish] [--detach]")
+			}
+			to, err := parseIntOpt(fs.last("--timeout"), 900)
+			if err != nil {
+				return nil, err
+			}
+			inv.Req.Command = "organize apply"
+			inv.Req.Commit = fs.has("--commit")
+			inv.ApplyPlanFile = rest[1]
+			inv.ApplyVerify = !fs.has("--no-verify")
+			inv.ApplyKeepGoing = fs.has("--keep-going")
+			inv.ApplyPublish = fs.has("--publish")
+			inv.ApplyDetach = fs.has("--detach")
+			inv.ApplyTitle = fs.last("--title")
+			inv.Timeout = to
+		case "history", "journal":
 			if err := allow(nil, []string{"--limit", "-n"}); err != nil || len(rest) != 1 {
 				return nil, errors.New("用法：litepan organize history [--limit N]")
 			}
@@ -386,7 +664,7 @@ func parseCLI(args []string) (*cliInvocation, error) {
 			inv.Req.Commit = fs.has("--commit")
 			inv.Req.Params = mustMarshal(undoParams{JournalID: jid})
 		default:
-			return nil, errors.New("未知 organize 子命令，当前支持 history / undo")
+			return nil, errors.New("未知 organize 子命令，支持 plan / validate / apply / history / journal / undo")
 		}
 
 	case "share":
@@ -789,6 +1067,352 @@ func parseCLI(args []string) (*cliInvocation, error) {
 	return inv, nil
 }
 
+func parseTMDB(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+	parseIntOpt func(string, int) (int, error),
+	parseOptIntPtr func(string) (*int, error),
+) error {
+	if len(rest) == 0 {
+		return errors.New("用法：litepan tmdb search|show|season|name|langs|login")
+	}
+	sub, subRest := rest[0], rest[1:]
+	inv.Req.Command = "tmdb " + sub
+	switch sub {
+	case "search":
+		if err := allow([]string{"--translations"}, []string{"--type", "-t", "--year", "--lang", "--language", "-l", "--limit", "-n"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan tmdb search QUERY [--type multi|tv|movie] [--year YYYY] [--lang LANG] [--limit N] [--translations]")
+		}
+		yr, err := parseOptIntPtr(fs.last("--year"))
+		if err != nil {
+			return err
+		}
+		lim, err := parseIntOpt(fs.last("--limit", "-n"), 10)
+		if err != nil || lim < 1 {
+			return errors.New("--limit 必须是正整数")
+		}
+		inv.Req.Params = mustMarshal(tmdbSearchParams{
+			Query:        subRest[0],
+			MediaType:    fs.last("--type", "-t"),
+			Year:         yr,
+			Language:     fs.last("--lang", "--language", "-l"),
+			Limit:        lim,
+			Translations: fs.has("--translations"),
+		})
+	case "show":
+		if err := allow([]string{"--no-titles"}, []string{"--type", "-t"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan tmdb show TMDB_ID [--type tv|movie] [--no-titles]")
+		}
+		id, err := strconv.Atoi(subRest[0])
+		if err != nil || id <= 0 {
+			return errors.New("TMDB ID 必须是正整数")
+		}
+		inv.Req.Params = mustMarshal(tmdbShowParams{
+			TMDBID:    id,
+			MediaType: fs.last("--type", "-t"),
+			NoTitles:  fs.has("--no-titles"),
+		})
+	case "season":
+		if err := allow(nil, []string{"--lang", "--language", "-l"}); err != nil || len(subRest) != 2 {
+			return errors.New("用法：litepan tmdb season TMDB_ID SEASON [--lang LANG]")
+		}
+		id, err := strconv.Atoi(subRest[0])
+		if err != nil || id <= 0 {
+			return errors.New("TMDB ID 必须是正整数")
+		}
+		sn, err := strconv.Atoi(subRest[1])
+		if err != nil || sn < 0 {
+			return errors.New("季号必须是非负整数")
+		}
+		inv.Req.Params = mustMarshal(tmdbSeasonParams{
+			TMDBID:       id,
+			SeasonNumber: sn,
+			Language:     fs.last("--lang", "--language", "-l"),
+		})
+	case "name":
+		if err := allow(nil, []string{"--type", "-t", "--lang", "--language", "-l", "--season", "-s", "--ext"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan tmdb name TMDB_ID [--type tv|movie] [--lang LANG] [--season N] [--ext .mkv]")
+		}
+		id, err := strconv.Atoi(subRest[0])
+		if err != nil || id <= 0 {
+			return errors.New("TMDB ID 必须是正整数")
+		}
+		sn, err := parseOptIntPtr(fs.last("--season", "-s"))
+		if err != nil {
+			return err
+		}
+		inv.Req.Params = mustMarshal(tmdbNameParams{
+			TMDBID:    id,
+			MediaType: fs.last("--type", "-t"),
+			Language:  fs.last("--lang", "--language", "-l"),
+			Season:    sn,
+			Ext:       fs.last("--ext"),
+		})
+	case "langs":
+		if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+			return errors.New("tmdb langs 不接受额外参数")
+		}
+	case "login":
+		if err := allow(nil, []string{"--token"}); err != nil || len(subRest) != 0 {
+			return errors.New("用法：litepan tmdb login [--token TOKEN]（或通过 stdin 管道传入）")
+		}
+		inv.TMDBTokenFlag = fs.last("--token")
+	default:
+		return errors.New("未知 tmdb 子命令")
+	}
+	return nil
+}
+
+func parseSource(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+	parseIntOpt func(string, int) (int, error),
+) error {
+	if len(rest) == 0 {
+		return errors.New("用法：litepan source list|enable|disable|set|register|unregister|health|search")
+	}
+	sub, subRest := rest[0], rest[1:]
+	inv.Req.Command = "source " + sub
+	switch sub {
+	case "list", "health":
+		if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+			return errors.New("参数不正确")
+		}
+	case "enable", "disable":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return fmt.Errorf("用法：litepan source %s NAME", sub)
+		}
+		inv.Req.Params = mustMarshal(sourceToggleParams{Name: subRest[0], Enabled: sub == "enable"})
+	case "set":
+		if err := allow(nil, []string{"--unset"}); err != nil || len(subRest) == 0 {
+			return errors.New("用法：litepan source set NAME [KEY=VALUE]... [--unset KEY]")
+		}
+		pairs := map[string]string{}
+		for _, kv := range subRest[1:] {
+			k, v, ok := strings.Cut(kv, "=")
+			if !ok || strings.TrimSpace(k) == "" {
+				return fmt.Errorf("选项须为 KEY=VALUE 形式：%s", kv)
+			}
+			pairs[strings.TrimSpace(k)] = strings.TrimSpace(v)
+		}
+		inv.Req.Params = mustMarshal(sourceSetParams{
+			Name:  subRest[0],
+			Set:   pairs,
+			Unset: fs.all("--unset"),
+		})
+	case "register":
+		if err := allow(nil, []string{"--kind", "--target", "--categories", "--description"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan source register NAME --kind exec|http --target PATH|URL [--categories anime,movie,tv]")
+		}
+		var cats []string
+		for _, raw := range fs.all("--categories") {
+			for _, part := range strings.Split(raw, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					cats = append(cats, p)
+				}
+			}
+		}
+		inv.Req.Params = mustMarshal(sourceRegisterParams{
+			Name:        subRest[0],
+			Kind:        fs.last("--kind"),
+			Target:      fs.last("--target"),
+			Description: fs.last("--description"),
+			Categories:  cats,
+		})
+	case "unregister":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan source unregister NAME")
+		}
+		inv.Req.Params = mustMarshal(sourceToggleParams{Name: subRest[0]})
+	case "search":
+		if err := allow([]string{"--raw"}, []string{"--category", "-c", "--provider", "-p", "--page", "--sort-by"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan source search QUERY [--category anime|movie|tv|adult] [--provider NAME] [--page N] [--sort-by S] [--raw]")
+		}
+		page, err := parseIntOpt(fs.last("--page"), 1)
+		if err != nil || page < 1 {
+			return errors.New("--page 必须是正整数")
+		}
+		inv.Req.Params = mustMarshal(sourceSearchParams{
+			Query:     subRest[0],
+			Category:  fs.last("--category", "-c"),
+			Providers: fs.all("--provider", "-p"),
+			Page:      page,
+			SortBy:    fs.last("--sort-by"),
+			Raw:       fs.has("--raw"),
+		})
+	default:
+		return errors.New("未知 source 子命令")
+	}
+	return nil
+}
+
+func parseAnime(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+	parseIntOpt func(string, int) (int, error),
+) error {
+	if len(rest) == 0 {
+		return errors.New("用法：litepan anime search|resolve|health")
+	}
+	sub, subRest := rest[0], rest[1:]
+	inv.Req.Command = "anime " + sub
+	switch sub {
+	case "search":
+		if err := allow(nil, []string{"--source", "-s", "--sort-by", "--page", "--scope-pages", "--filter", "--group-by", "--format"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan anime search QUERY [--source nyaa|anime_garden|sukebei] [--sort-by S] [--page N] [--filter K=V]")
+		}
+		page, err := parseIntOpt(fs.last("--page"), 1)
+		if err != nil || page < 1 {
+			return errors.New("--page 必须是正整数")
+		}
+		scopePages, err := parseIntOpt(fs.last("--scope-pages"), 0)
+		if err != nil || scopePages < 0 {
+			return errors.New("--scope-pages 必须是非负整数")
+		}
+		inv.Req.Params = mustMarshal(animeSearchParams{
+			Query:      subRest[0],
+			Source:     fs.last("--source", "-s"),
+			SortBy:     fs.last("--sort-by"),
+			Page:       page,
+			ScopePages: scopePages,
+			Filters:    fs.all("--filter"),
+			GroupBy:    fs.last("--group-by"),
+			Format:     fs.last("--format"),
+		})
+	case "resolve":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan anime resolve QUERY")
+		}
+		inv.Req.Params = mustMarshal(animeResolveParams{Query: subRest[0]})
+	case "health":
+		if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+			return errors.New("anime health 不接受额外参数")
+		}
+	default:
+		return errors.New("未知 anime 子命令")
+	}
+	return nil
+}
+
+func parseSub(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+	parseIntOpt func(string, int) (int, error),
+	parseOptIntPtr func(string) (*int, error),
+) error {
+	if len(rest) == 0 {
+		return errors.New("用法：litepan sub list|add|remove|check|run|record")
+	}
+	sub, subRest := rest[0], rest[1:]
+	inv.Req.Command = "sub " + sub
+	switch sub {
+	case "list":
+		if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+			return errors.New("sub list 不接受额外参数")
+		}
+	case "add":
+		if err := allow(
+			nil,
+			[]string{"--title", "-t", "--tmdb", "--rss", "--subgroup", "--dest", "-d", "--filter", "--season", "-s", "--episode-offset", "--year", "--media-type", "--type"},
+		); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan sub add ID --title TITLE --tmdb ID --rss URL [--season N] [--episode-offset K] [--filter KW] [--dest PATH]")
+		}
+		tid, err := strconv.Atoi(fs.last("--tmdb"))
+		if err != nil || tid <= 0 {
+			return errors.New("--tmdb 必须是正整数")
+		}
+		season, err := parseOptIntPtr(fs.last("--season", "-s"))
+		if err != nil {
+			return err
+		}
+		offset, err := parseOptIntPtr(fs.last("--episode-offset"))
+		if err != nil {
+			return err
+		}
+		yr, err := parseOptIntPtr(fs.last("--year"))
+		if err != nil {
+			return err
+		}
+		title := fs.last("--title", "-t")
+		rss := fs.last("--rss")
+		if title == "" || rss == "" {
+			return errors.New("sub add 需要 --title、--tmdb 与 --rss")
+		}
+		inv.Req.Params = mustMarshal(subAddParams{
+			ID:            subRest[0],
+			Title:         title,
+			TMDBID:        tid,
+			RSSURL:        rss,
+			SubgroupName:  fs.last("--subgroup"),
+			TargetDir:     fs.last("--dest", "-d"),
+			FilterKeyword: fs.last("--filter"),
+			Season:        season,
+			EpisodeOffset: offset,
+			Year:          yr,
+			MediaType:     fs.last("--media-type", "--type"),
+		})
+	case "remove":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan sub remove ID")
+		}
+		inv.Req.Params = mustMarshal(subIDParams{ID: subRest[0]})
+	case "check":
+		if err := allow(nil, []string{"--proxy"}); err != nil || len(subRest) > 1 {
+			return errors.New("用法：litepan sub check [ID] [--proxy URL]")
+		}
+		id := ""
+		if len(subRest) == 1 {
+			id = subRest[0]
+		}
+		inv.Req.Params = mustMarshal(subIDParams{ID: id, Proxy: fs.last("--proxy")})
+	case "run":
+		if err := allow([]string{"--commit", "--publish", "--detach"}, []string{"--timeout", "--proxy"}); err != nil || len(subRest) > 1 {
+			return errors.New("用法：litepan sub run [ID] [--commit] [--publish] [--detach] [--timeout 1800] [--proxy URL]")
+		}
+		to, err := parseIntOpt(fs.last("--timeout"), 1800)
+		if err != nil || to <= 0 {
+			return errors.New("--timeout 必须是正整数")
+		}
+		id := ""
+		if len(subRest) == 1 {
+			id = subRest[0]
+		}
+		inv.Req.Commit = fs.has("--commit")
+		inv.Timeout = to
+		inv.Req.Params = mustMarshal(subRunParams{
+			ID:      id,
+			Publish: fs.has("--publish"),
+			Detach:  fs.has("--detach"),
+			Timeout: to,
+			Proxy:   fs.last("--proxy"),
+		})
+	case "record":
+		if err := allow(nil, []string{"--hash", "--ep", "--episode"}); err != nil || len(subRest) != 1 || fs.last("--hash") == "" {
+			return errors.New("用法：litepan sub record ID --hash INFO_HASH [--ep N]")
+		}
+		ep, err := parseOptIntPtr(fs.last("--ep", "--episode"))
+		if err != nil {
+			return err
+		}
+		inv.Req.Params = mustMarshal(subRecordParams{
+			ID:       subRest[0],
+			InfoHash: fs.last("--hash"),
+			Episode:  ep,
+		})
+	default:
+		return errors.New("未知 sub 子命令")
+	}
+	return nil
+}
+
 func parseStrmScrape(
 	fs *flagScanner,
 	rest []string,
@@ -936,9 +1560,9 @@ func attachRemoteCookie(req *http.Request, host string) error {
 	if host == "" {
 		return nil
 	}
-	session := os.Getenv("LITEPAN_COOKIE")
+	session := firstNonEmpty(os.Getenv("LITEPAN_COOKIE"), loadRemoteConfig().Cookie)
 	if session == "" {
-		return errors.New("远程访问需要 LITEPAN_COOKIE 管理员会话")
+		return errors.New("远程访问需要登录（`litepan login --host ...`）或设置 LITEPAN_COOKIE")
 	}
 	req.AddCookie(&http.Cookie{Name: "admin_session", Value: session})
 	return nil
@@ -994,12 +1618,51 @@ func callWithTimeout(dir, host string, r Request, timeout time.Duration) (json.R
 // ---------- Main CLI Entrypoint ----------
 
 func Run(dir string, args []string) int {
-	for _, a := range args {
+	// Early interception for --skill [ref], --help / -h (command-aware), and --version / -V.
+	for i, a := range args {
 		if a == "--" {
 			break
 		}
+		if a == "--skill" {
+			ref := ""
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				ref = args[i+1]
+			}
+			text, err := readSkill(ref)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			fmt.Print(text)
+			if !strings.HasSuffix(text, "\n") {
+				fmt.Println()
+			}
+			return 0
+		}
+		if strings.HasPrefix(a, "--skill=") {
+			text, err := readSkill(strings.TrimPrefix(a, "--skill="))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 1
+			}
+			fmt.Print(text)
+			if !strings.HasSuffix(text, "\n") {
+				fmt.Println()
+			}
+			return 0
+		}
 		if a == "--help" || a == "-h" {
-			fmt.Print(usage)
+			cmd := ""
+			for _, w := range args {
+				if w == "--" {
+					break
+				}
+				if !strings.HasPrefix(w, "-") {
+					cmd = w
+					break
+				}
+			}
+			fmt.Print(helpFor(cmd))
 			return 0
 		}
 		if a == "--version" || a == "-V" {
@@ -1007,6 +1670,7 @@ func Run(dir string, args []string) int {
 			return 0
 		}
 	}
+
 	jsonMode := false
 	for _, a := range args {
 		if a == "--" {
@@ -1032,8 +1696,70 @@ func Run(dir string, args []string) int {
 	r := inv.Req
 	host := inv.Host
 
-	if host != "" && (r.Command == "share login" || r.Command == "share logout") {
-		return fail(errors.New("请在服务端本机管理分享凭据，并取消 LITEPAN_HOST"))
+	// Pure client-side / offline commands
+	if inv.SkillAction != "" {
+		return runSkillCommand(inv, fail)
+	}
+	if inv.ExplainOffline != nil {
+		raw := mustMarshal(explainName(inv.ExplainOffline.Target, ""))
+		if inv.JSON {
+			fmt.Println(string(raw))
+		} else if !inv.Quiet {
+			printHuman("explain", raw)
+		}
+		return 0
+	}
+	if inv.ValidatePlanFile != "" {
+		res, verr := validatePlanFileClient(inv.ValidatePlanFile, os.ReadFile)
+		if verr != nil {
+			return fail(verr)
+		}
+		raw := mustMarshal(res)
+		if inv.JSON {
+			fmt.Println(string(raw))
+		} else if !inv.Quiet {
+			printHuman("organize validate", raw)
+		}
+		return 0
+	}
+	if inv.LoginOpts != nil {
+		res, lerr := runLoginClient(*inv.LoginOpts)
+		if lerr != nil {
+			return fail(lerr)
+		}
+		emitRendered("login", res, inv.JSON, inv.Quiet)
+		return 0
+	}
+	if inv.LogoutOnly {
+		res, lerr := runLogoutClient()
+		if lerr != nil {
+			return fail(lerr)
+		}
+		emitRendered("logout", res, inv.JSON, inv.Quiet)
+		return 0
+	}
+	if r.Command == "config" {
+		return runConfigCommand(dir, host, inv, fail)
+	}
+
+	// Local-only secret management checks
+	if host != "" && (r.Command == "share login" || r.Command == "share logout" || r.Command == "tmdb login") {
+		return fail(errors.New("请在服务端本机管理敏感凭据，并取消 LITEPAN_HOST 或 --host"))
+	}
+	if r.Command == "tmdb login" {
+		tok := strings.TrimSpace(inv.TMDBTokenFlag)
+		if tok == "" {
+			info, serr := os.Stdin.Stat()
+			if serr != nil || info.Mode()&os.ModeCharDevice != 0 {
+				return fail(errors.New("请使用 --token 或通过管道传入 TMDB Token"))
+			}
+			b, rerr := io.ReadAll(io.LimitReader(os.Stdin, 8193))
+			if rerr != nil || len(b) > 8192 {
+				return fail(errors.New("标准输入读取失败或超过 8 KiB"))
+			}
+			tok = strings.TrimSpace(string(b))
+		}
+		r.Text = tok
 	}
 	if r.Command == "share login" || (r.Text == "-" && strings.HasPrefix(r.Command, "share ")) {
 		if r.Command == "share login" {
@@ -1046,6 +1772,33 @@ func Run(dir string, args []string) int {
 			return fail(errors.New("标准输入读取失败或超过 64 KiB"))
 		}
 		r.Text = strings.TrimSpace(string(b))
+	}
+
+	// Read local plan file for organize apply
+	if inv.ApplyPlanFile != "" {
+		var rawPlan []byte
+		var rerr error
+		if inv.ApplyPlanFile == "-" {
+			rawPlan, rerr = io.ReadAll(io.LimitReader(os.Stdin, 4<<20))
+		} else {
+			rawPlan, rerr = os.ReadFile(inv.ApplyPlanFile)
+		}
+		if rerr != nil {
+			return fail(fmt.Errorf("读取计划文件失败：%w", rerr))
+		}
+		var doc PlanDocument
+		if err := json.Unmarshal(rawPlan, &doc); err != nil {
+			return fail(fmt.Errorf("计划文件不是合法 JSON：%w", err))
+		}
+		v := inv.ApplyVerify
+		r.Params = mustMarshal(organizeApplyParams{
+			Plan:      doc,
+			Verify:    &v,
+			KeepGoing: inv.ApplyKeepGoing,
+			Publish:   inv.ApplyPublish,
+			Detach:    inv.ApplyDetach,
+			Title:     inv.ApplyTitle,
+		})
 	}
 
 	// Client-orchestrated commands
@@ -1073,12 +1826,35 @@ func Run(dir string, args []string) int {
 	}
 
 	timeout := 2 * time.Minute
-	if inv.Timeout > 0 && (r.Command == "task publish" || r.Command == "task pipeline") {
+	if inv.Timeout > 0 && (r.Command == "task publish" || r.Command == "task pipeline" || r.Command == "organize apply" || r.Command == "sub run") {
 		timeout = time.Duration(inv.Timeout+60) * time.Second
 	}
 	data, err := callWithTimeout(dir, host, r, timeout)
 	if err != nil {
 		return fail(err)
+	}
+
+	// Write plan JSON to file when organize plan -o FILE is used
+	if r.Command == "organize plan" && inv.PlanOutFile != "" {
+		var pretty any
+		formatted := data
+		if json.Unmarshal(data, &pretty) == nil {
+			if b, merr := json.MarshalIndent(pretty, "", "  "); merr == nil {
+				formatted = append(b, '\n')
+			}
+		}
+		if werr := os.WriteFile(inv.PlanOutFile, formatted, 0o644); werr != nil {
+			return fail(fmt.Errorf("写入计划文件失败：%w", werr))
+		}
+		var doc PlanDocument
+		_ = json.Unmarshal(data, &doc)
+		summary := map[string]any{"written": inv.PlanOutFile, "action_count": len(doc.Actions)}
+		if inv.JSON {
+			emitOutput(summary, true, inv.Quiet)
+		} else if !inv.Quiet {
+			fmt.Printf("written: %s  actions: %d\n", inv.PlanOutFile, len(doc.Actions))
+		}
+		return 0
 	}
 
 	// Client-side --wait polling for async triggers
@@ -1125,12 +1901,118 @@ func Run(dir string, args []string) int {
 
 	if inv.JSON {
 		fmt.Println(string(data))
-	} else {
+	} else if !inv.Quiet {
 		printHuman(r.Command, data)
 	}
 
-	// Exit code semantics matching litepan-cli
 	return exitCodeForData(r.Command, data)
+}
+
+func runSkillCommand(inv *cliInvocation, fail func(error) int) int {
+	switch inv.SkillAction {
+	case "list":
+		refs := listSkillReferences()
+		res := map[string]any{"count": len(refs), "references": refs}
+		emitRendered("skill list", res, inv.JSON, inv.Quiet)
+		return 0
+	case "install":
+		res, err := skillInstall(inv.SkillTarget, inv.SkillStub, inv.SkillForce)
+		if err != nil {
+			return fail(err)
+		}
+		emitRendered("skill install", res, inv.JSON, inv.Quiet)
+		return 0
+	case "status":
+		res := skillStatus(inv.SkillRoots)
+		emitRendered("skill status", res, inv.JSON, inv.Quiet)
+		if ok, _ := res["ok"].(bool); !ok {
+			return 1
+		}
+		return 0
+	default:
+		return fail(errors.New("unknown skill subcommand"))
+	}
+}
+
+func runConfigCommand(dir, host string, inv *cliInvocation, fail func(error) int) int {
+	rc := loadRemoteConfig()
+	localChanged := false
+	if inv.ConfigClearHost {
+		rc.Host = ""
+		host = ""
+		localChanged = true
+	}
+	if inv.ConfigSetHost != nil {
+		u, err := url.Parse(*inv.ConfigSetHost)
+		if err != nil || u.Scheme != "https" || u.Host == "" {
+			return fail(errors.New("--set-host 需要 HTTPS 地址（或使用 --clear-host 切回本机 Unix Socket）"))
+		}
+		rc.Host = strings.TrimRight(*inv.ConfigSetHost, "/")
+		host = rc.Host
+		localChanged = true
+	}
+	if inv.ConfigSetAccount != nil {
+		rc.AccountID = *inv.ConfigSetAccount
+		localChanged = true
+	}
+	if localChanged {
+		if err := saveRemoteConfig(rc); err != nil {
+			return fail(err)
+		}
+	}
+
+	merged := map[string]any{
+		"remote_host":        rc.Host,
+		"remote_logged_in":   rc.Cookie != "",
+		"default_account_id": max64(rc.AccountID, 1),
+		"config_dir":         cliConfigDir(),
+	}
+
+	if inv.ConfigServerMut {
+		data, err := callWithTimeout(dir, host, inv.Req, 30*time.Second)
+		if err != nil {
+			return fail(err)
+		}
+		var srv map[string]any
+		if json.Unmarshal(data, &srv) == nil {
+			for k, v := range srv {
+				merged[k] = v
+			}
+		}
+	} else if !localChanged {
+		if data, err := callWithTimeout(dir, host, inv.Req, 15*time.Second); err == nil {
+			var srv map[string]any
+			if json.Unmarshal(data, &srv) == nil {
+				for k, v := range srv {
+					merged[k] = v
+				}
+			}
+			merged["server_reachable"] = true
+		} else {
+			merged["server_reachable"] = false
+		}
+	}
+
+	emitRendered("config", merged, inv.JSON, inv.Quiet)
+	return 0
+}
+
+func max64(a, b int64) int64 {
+	if a > b {
+		return a
+	}
+	return b
+}
+
+func emitRendered(cmd string, v any, jsonMode, quiet bool) {
+	b, _ := json.Marshal(v)
+	if jsonMode {
+		fmt.Println(string(b))
+		return
+	}
+	if !quiet {
+		printHuman(cmd, b)
+	}
 }
 
 func emitOutput(v any, jsonMode, quiet bool) {
@@ -1140,7 +2022,7 @@ func emitOutput(v any, jsonMode, quiet bool) {
 		return
 	}
 	if !quiet {
-		fmt.Println(string(b))
+		printHuman("", b)
 	}
 }
 
@@ -1150,6 +2032,39 @@ func exitCodeForData(cmd string, data json.RawMessage) int {
 		return 0
 	}
 	switch cmd {
+	case "doctor":
+		if counts, ok := m["counts"].(map[string]any); ok {
+			if n, ok := counts["error"].(float64); ok && n > 0 {
+				return 1
+			}
+		}
+	case "organize apply":
+		if ok, exists := m["ok"].(bool); exists && !ok {
+			return 1
+		}
+		if proj, ok := m["projected"].(map[string]any); ok {
+			if n, ok := proj["conflict_count"].(float64); ok && n > 0 {
+				return 1
+			}
+		}
+		if pub, ok := m["publish"].(map[string]any); ok {
+			if n, ok := pub["failed"].(float64); ok && n > 0 {
+				return 1
+			}
+		}
+	case "source search", "source health":
+		if ok, exists := m["success"].(bool); exists && !ok {
+			return 1
+		}
+	case "sub run":
+		if failed, ok := m["failed"].(bool); ok && failed {
+			return 1
+		}
+		if pub, ok := m["publish"].(map[string]any); ok {
+			if n, ok := pub["failed"].(float64); ok && n > 0 {
+				return 1
+			}
+		}
 	case "task health":
 		if n, ok := m["problem_count"].(float64); ok && n > 0 {
 			return 1
@@ -1172,78 +2087,6 @@ func exitCodeForData(cmd string, data json.RawMessage) int {
 		}
 	}
 	return 0
-}
-
-func printHuman(cmd string, data json.RawMessage) {
-	switch cmd {
-	case "ls", "share ls", "share save":
-		var list struct {
-			Items       []Item
-			Destination string
-			Committed   bool
-		}
-		if json.Unmarshal(data, &list) == nil && list.Items != nil {
-			if list.Destination != "" {
-				action := "预演，未写入"
-				if list.Committed {
-					action = "115 已受理"
-				}
-				fmt.Printf("%s → %q\n", action, list.Destination)
-			}
-			for _, item := range list.Items {
-				if item.IsDir {
-					item.Name += "/"
-				}
-				fmt.Printf("[%s] %q  %d B\n", item.ID, item.Name, item.Size)
-			}
-			return
-		}
-	case "tree", "find":
-		var resp struct {
-			Items []WalkEntry `json:"items"`
-		}
-		if json.Unmarshal(data, &resp) == nil {
-			for _, it := range resp.Items {
-				suffix := ""
-				if it.IsDir {
-					suffix = "/"
-				}
-				fmt.Printf("%s%s  [%s]\n", it.Path, suffix, it.ID)
-			}
-			return
-		}
-	case "mkdir", "mv", "rename", "rm", "organize undo":
-		var resp struct {
-			DryRun    bool        `json:"dry_run"`
-			JournalID string      `json:"journal_id"`
-			Report    ApplyReport `json:"report"`
-		}
-		if json.Unmarshal(data, &resp) == nil && len(resp.Report.Results) > 0 {
-			for _, r := range resp.Report.Results {
-				fmt.Printf("[%s] %s (%s) %s%s\n", r.Status, r.ID, r.Op, r.Detail, r.Error)
-			}
-			if resp.JournalID != "" {
-				fmt.Printf("流水账：%s（可用 `litepan organize undo %s --commit` 回滚）\n", resp.JournalID, resp.JournalID)
-			}
-			return
-		}
-	case "task publish", "task pipeline":
-		var resp struct {
-			JobID  string        `json:"job_id"`
-			Steps  []publishStep `json:"steps"`
-			Failed int           `json:"failed"`
-		}
-		if json.Unmarshal(data, &resp) == nil && len(resp.Steps) > 0 {
-			for _, st := range resp.Steps {
-				fmt.Printf("  [%s] %s  %s\n", st.Status, st.Step, st.Detail)
-			}
-			if resp.JobID != "" {
-				fmt.Printf("任务 ID：%s（失败 %d）\n", resp.JobID, resp.Failed)
-			}
-			return
-		}
-	}
-	fmt.Println(string(data))
 }
 
 // ---------- Client-side polling helpers ----------
@@ -1286,7 +2129,7 @@ func waitStrmClient(dir, host string, account, taskID int64, timeoutSec int, jso
 				return firstNonEmpty(st, "success"), nil
 			}
 			if !quiet && !jsonMode {
-				fmt.Fprintf(os.Stderr, "STRM 扫描进行中… %s 目录 %d / 文件 %d\n", t.ScanPhase, t.ScannedDirs, t.ScannedFiles)
+				fmt.Fprintf(os.Stderr, "strm scan: %s dirs=%d files=%d\n", t.ScanPhase, t.ScannedDirs, t.ScannedFiles)
 			}
 		}
 		if !found {
@@ -1313,7 +2156,7 @@ func waitScrapeClient(dir, host string, account int64, timeoutSec int, jsonMode,
 			return latest, nil
 		}
 		if !quiet && !jsonMode {
-			fmt.Fprintf(os.Stderr, "刮削进行中… %v/%v\n", latest["done"], latest["total"])
+			fmt.Fprintf(os.Stderr, "scrape: %v/%v\n", latest["done"], latest["total"])
 		}
 	}
 	return latest, errors.New("等待刮削超时，任务可能仍在后台运行")
@@ -1359,7 +2202,7 @@ func waitOfflineClient(dir, host string, account int64, taskIDs []string, timeou
 			break
 		}
 		if !quiet && !jsonMode {
-			fmt.Fprintf(os.Stderr, "仍有 %d 个离线任务进行中…\n", pending)
+			fmt.Fprintf(os.Stderr, "offline: %d pending\n", pending)
 		}
 		time.Sleep(5 * time.Second)
 	}
