@@ -1,7 +1,11 @@
 <a name="readme-top"></a>
 
-> **此分支基于 LitePan v1.0.0，内置完整 CLI（涵盖原 `litepan-cli` 全部能力及 115 分享、Agent Skill）。** 运行 `litepan --help` 或 `litepan --skill` 查看。
-> 详见[构建、凭据和内置 CLI 说明](docs/builtin-cli.md)。下方上游发布的镜像不包含本分支改动。
+<p align="center">
+  <img src="https://img.shields.io/badge/Status-%E4%BB%85%E8%87%AA%E7%94%A8%20%C2%B7%20%E5%8F%AF%E8%83%BD%E5%AD%98%E5%9C%A8%E6%9C%AA%E7%9F%A5%20Bug-D97706?style=for-the-badge&labelColor=1B1B2F" alt="仅自用 · 可能存在未知 Bug">
+</p>
+
+> **此 Fork 基于 LitePan v1.0.0，内置完整 CLI（涵盖原 `litepan-cli` 全部能力、115 分享、内置 HTTP 网关/点播门户与 Agent Skill）。** 目前仅作个人自用，可能存在未知 Bug，使用前请务必做好备份。运行 `litepan --help` 或 `litepan --skill` 查看。
+> 详见[构建、凭据和内置 CLI 说明](docs/builtin-cli.md)。下方上游发布的镜像不包含本 Fork 改动。
 
 <div align="center">
 
