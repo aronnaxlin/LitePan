@@ -329,14 +329,14 @@ func validateGatewayStdin(args []string, stdin string) (int, error) {
 	}
 	positionals, _ := extractGatewayPositionals(args)
 	pair := ""
+	hasDash := false
 	if len(positionals) >= 2 {
 		pair = positionals[0] + " " + positionals[1]
-	}
-	hasDash := false
-	for _, p := range positionals[2:] {
-		if p == "-" {
-			hasDash = true
-			break
+		for _, p := range positionals[2:] {
+			if p == "-" {
+				hasDash = true
+				break
+			}
 		}
 	}
 	if !gwAllowStdinPairs[pair] || !hasDash {
