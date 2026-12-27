@@ -54,7 +54,9 @@ Publish:
   cache                Inspect, refresh, stop, or clear directory cache
   emby                 Inspect and refresh Emby libraries
 
-Agent:
+Agent & Gateway:
+  gateway              Manage built-in HTTP gateway queue, async jobs, and legacy import
+  portal               Manage friend request portal users (local Unix socket only)
   skill                List, install, or check embedded English Agent skills
   --skill [ref]        Print embedded SKILL.md or a reference doc to stdout
 
@@ -75,9 +77,30 @@ var commandHelps = map[string]string{
 Usage: litepan [serve] [options]
 
 Options:
-  --listen ADDR        HTTP listen address (default: :5211)
-  --data-dir PATH      Data directory for database, keys, and local CLI socket
-  --strm-dir PATH      STRM output directory
+  --listen ADDR          HTTP listen address (default: :5211)
+  --data-dir PATH        Data directory for database, keys, and local CLI socket
+  --strm-dir PATH        STRM output directory
+  --gateway-listen ADDR  Optional built-in HTTP gateway & portal listen addr(s), e.g. :8765
+`,
+	"gateway": `litepan gateway
+
+Usage: litepan gateway <subcommand> [options]
+
+Subcommands:
+  queue                List friend request queue items (--status pending|done|rejected)
+  resolve ID           Update a queue item (--status done|rejected|pending, --note TEXT)
+  jobs                 List async gateway /run jobs (--limit N)
+  job ID               Inspect a specific gateway async job
+  import               Import legacy queue.json / jobs.json / users.json (local only)
+`,
+	"portal": `litepan portal
+
+Usage: litepan portal user <list|add|del> [options]
+
+Subcommands (local Unix socket only):
+  user list            List friend request portal usernames
+  user add NAME        Create or reset a portal user (--password/-p PASS; random if omitted)
+  user del NAME        Remove a portal user
 `,
 	"status": `litepan status
 
@@ -755,6 +778,61 @@ func printHuman(cmd string, data json.RawMessage) {
 				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", inst.State, inst.Kind, inst.Path, inst.Detail)
 			}
 			_ = tw.Flush()
+			return
+		}
+
+	case "gateway queue":
+		var resp struct {
+			Items []GatewayQueueItem `json:"items"`
+		}
+		if json.Unmarshal(data, &resp) == nil {
+			if len(resp.Items) == 0 {
+				fmt.Println("queue is empty")
+				return
+			}
+			tw := newTabWriter()
+			for _, it := range resp.Items {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", it.ID, it.Status, it.Who, it.Created, it.Text)
+			}
+			_ = tw.Flush()
+			return
+		}
+
+	case "gateway jobs":
+		var resp struct {
+			Jobs []GatewayJob `json:"jobs"`
+		}
+		if json.Unmarshal(data, &resp) == nil {
+			if len(resp.Jobs) == 0 {
+				fmt.Println("no gateway jobs")
+				return
+			}
+			tw := newTabWriter()
+			for _, j := range resp.Jobs {
+				fmt.Fprintf(tw, "%s\t%s\t%s\t%s\n", j.ID, j.Status, j.Started, strings.Join(j.Args, " "))
+			}
+			_ = tw.Flush()
+			return
+		}
+
+	case "portal user list":
+		var resp struct {
+			Users []string `json:"users"`
+		}
+		if json.Unmarshal(data, &resp) == nil {
+			for _, u := range resp.Users {
+				fmt.Println(u)
+			}
+			return
+		}
+
+	case "portal user add":
+		var resp struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if json.Unmarshal(data, &resp) == nil && resp.Username != "" {
+			fmt.Printf("%s / %s\n", resp.Username, resp.Password)
 			return
 		}
 

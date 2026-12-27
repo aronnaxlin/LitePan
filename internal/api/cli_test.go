@@ -36,6 +36,9 @@ func TestCLIRequiresAdminOverTCP(t *testing.T) {
 	if tmdbRes.Code != http.StatusUnauthorized {
 		t.Fatalf("tmdb login over TCP got %d", tmdbRes.Code)
 	}
+	if !isLocalOnlyCLICommand("portal user add") || !isLocalOnlyCLICommand("gateway import") || isLocalOnlyCLICommand("status") {
+		t.Fatal("unexpected isLocalOnlyCLICommand classification")
+	}
 }
 
 func Test115AccountHidesAuthFields(t *testing.T) {

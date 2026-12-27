@@ -640,7 +640,7 @@ func TestEmbeddedEnglishSkills(t *testing.T) {
 		}
 		// All embedded docs except optional path examples like /新番 in subscription/local-env? Check no Chinese prose in embedded docs except cloud path example /新番 or /云下载.
 		// Verify stub and main docs are clean English.
-		if ref.Name == "organize" || ref.Name == "publish" || ref.Name == "upload" || ref.Name == "quirks" {
+		if ref.Name == "organize" || ref.Name == "publish" || ref.Name == "upload" || ref.Name == "quirks" || ref.Name == "gateway" {
 			if hasCJK(content) {
 				t.Errorf("reference %q should remain pure English", ref.Name)
 			}

@@ -29,8 +29,8 @@ func (h *Handler) cliHandler(s *builtin.Service) http.HandlerFunc {
 			writeErr(w, domain.Errorf(domain.CodeValidation, "无效的 CLI 请求"))
 			return
 		}
-		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); !local && (req.Command == "share login" || req.Command == "share logout" || req.Command == "tmdb login") {
-			writeErr(w, domain.Errorf(domain.CodePermissionDenied, "敏感凭据只能在服务端本机管理"))
+		if _, local := r.Context().Value(http.LocalAddrContextKey).(*net.UnixAddr); !local && isLocalOnlyCLICommand(req.Command) {
+			writeErr(w, domain.Errorf(domain.CodePermissionDenied, "敏感凭据与网关管理只能在服务端本机执行"))
 			return
 		}
 		data, err := s.Execute(r.Context(), req)
@@ -40,6 +40,16 @@ func (h *Handler) cliHandler(s *builtin.Service) http.HandlerFunc {
 		}
 		writeOK(w, data)
 	})
+}
+
+func isLocalOnlyCLICommand(cmd string) bool {
+	switch cmd {
+	case "share login", "share logout", "tmdb login",
+		"gateway import", "portal user list", "portal user add", "portal user del":
+		return true
+	default:
+		return false
+	}
 }
 
 func (h *Handler) cliUploadHandler() http.HandlerFunc {

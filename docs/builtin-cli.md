@@ -109,6 +109,38 @@ litepan cache list | refresh <id> | stop <id> | stats | clear --yes
 litepan emby libraries | refresh --library <id> | test | config
 ```
 
+### 内置 HTTP 网关与好友点播门户（Cloudflare Tunnel 兼容）
+
+替代独立的 Python `litepan-gateway`（`:8765`）与 `litepan-portal`（`:8766`），直接集成在 `litepan serve` 单二进制中、与主 WebUI（`:5211`）端口隔离，且保持与现有 Cloudflare Tunnel、远程 Agent 调用端和 `users.json`（`scrypt` 哈希）100% 协议兼容：
+
+```sh
+# 启用内置网关与 /portal/* 好友点播门户（默认关闭，仅当设置监听地址与令牌时启用）
+LITEPAN_GATEWAY_LISTEN=:8765 \
+LITEPAN_GATEWAY_TOKEN="<admin_token>" \
+LITEPAN_QUEUE_TOKEN="<queue_token>" \
+LITEPAN_PORTAL_SESSION_SECRET="<session_secret>" \
+./litepan serve --data-dir /data --strm-dir /strm
+```
+
+- 环境变量同时兼容旧版名称 `GATEWAY_TOKEN`、`QUEUE_TOKEN`、`SESSION_SECRET`。
+- 外部接口：`GET /health`、`POST /run`（同步 600s / `async: true` 3600s）、`GET /job/<id>`、`GET /queue`、`POST /queue`、`POST /queue/<id>`，以及 `/portal/`、`/portal/login`、`/portal/logout`、`/portal/submit`、`/portal/health`。
+- 仅在服务端本机管理的 CLI 命令（已从 `/run` 禁止）：
+
+```sh
+litepan gateway queue --status pending
+litepan gateway resolve <id> --status done --note "已订阅"
+litepan gateway jobs --limit 20
+litepan portal user list
+litepan portal user add alice
+litepan portal user del alice
+
+# 一次性迁移旧版 Python 网关队列、任务和门户好友账号（无需重置密码）
+litepan gateway import \
+  --queue /var/lib/litepan-gateway/queue.json \
+  --jobs /var/lib/litepan-gateway/jobs.json \
+  --users /var/lib/litepan-portal/users.json
+```
+
 ### 内置英文 Agent Skill 与配置
 
 二进制内嵌全英文 Agent Skill 文档（`SKILL.md` 及按需读取的参考文档），支持离线输出和一键安装：

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -63,6 +64,7 @@ type App struct {
 	embyProxy        *embyproxy.Service
 	fnosProxy        *fnosproxy.Service
 	httpSrv          *http.Server
+	gatewaySrvs      []*http.Server
 	httpBaseCancel   context.CancelFunc
 	restartCh        <-chan struct{}
 }
@@ -121,6 +123,38 @@ func New(ctx context.Context, opts Options) (*App, error) {
 	httpBaseCtx, httpBaseCancel := context.WithCancel(context.Background())
 	httpSrv.BaseContext = func(_ net.Listener) context.Context { return httpBaseCtx }
 
+	var gatewaySrvs []*http.Server
+	if strings.TrimSpace(cfg.GatewayListen) != "" {
+		gw, gerr := builtin.NewGateway(ctx, store.NewCLIState(stBundle.db), builtin.GatewayConfig{
+			AdminToken:          cfg.GatewayToken,
+			QueueToken:          cfg.QueueToken,
+			PortalSessionSecret: cfg.PortalSessionSecret,
+			PortalPrefix:        cfg.PortalPrefix,
+			DataDir:             cfg.DataDir,
+			Log:                 logs.For(logx.ModuleAPI),
+		})
+		if gerr != nil {
+			httpBaseCancel()
+			return nil, fmt.Errorf("init gateway: %w", gerr)
+		}
+		h := gw.Handler()
+		for _, rawAddr := range strings.Split(cfg.GatewayListen, ",") {
+			addr := strings.TrimSpace(rawAddr)
+			if addr == "" {
+				continue
+			}
+			gatewaySrvs = append(gatewaySrvs, &http.Server{
+				Addr:              addr,
+				Handler:           h,
+				ReadHeaderTimeout: 10 * time.Second,
+				IdleTimeout:       120 * time.Second,
+				BaseContext:       func(_ net.Listener) context.Context { return httpBaseCtx },
+			})
+		}
+	} else if cfg.GatewayToken != "" {
+		log.Warn("已设置 LITEPAN_GATEWAY_TOKEN 但未设置 LITEPAN_GATEWAY_LISTEN，内置网关未启用")
+	}
+
 	log.Info("应用初始化完成", "db", cfg.DBPath, "log_level", logs.Level())
 	return &App{
 		cfg:              cfg,
@@ -147,6 +181,7 @@ func New(ctx context.Context, opts Options) (*App, error) {
 		embyProxy:        svc.embyProxy,
 		fnosProxy:        svc.fnosProxy,
 		httpSrv:          httpSrv,
+		gatewaySrvs:      gatewaySrvs,
 		httpBaseCancel:   httpBaseCancel,
 		restartCh:        restartCh,
 	}, nil
@@ -187,13 +222,22 @@ func (a *App) Run(ctx context.Context) error {
 	if a.fnosProxy != nil {
 		a.fnosProxy.Start(ctx)
 	}
-	errCh := make(chan error, 2)
+	errCh := make(chan error, 2+len(a.gatewaySrvs))
 	if ln, err := builtin.Listen(a.cfg.DataDir); err != nil {
 		a.log.Warn("本机 CLI 不可用", "err", err)
 	} else {
 		go func() {
 			if err := a.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 				errCh <- err
+			}
+		}()
+	}
+	for _, gsrv := range a.gatewaySrvs {
+		srv := gsrv
+		go func() {
+			a.log.Info("内置 CLI 网关已监听", "addr", srv.Addr, "portal_enabled", a.cfg.PortalSessionSecret != "")
+			if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- fmt.Errorf("gateway %s: %w", srv.Addr, err)
 			}
 		}()
 	}
@@ -242,6 +286,12 @@ func (a *App) Shutdown(ctx context.Context) error {
 	}
 
 	httpCtx, cancelHTTP := context.WithTimeout(ctx, shutdownHTTPBudget)
+	for _, gsrv := range a.gatewaySrvs {
+		if gerr := gsrv.Shutdown(httpCtx); gerr != nil {
+			a.log.Warn("内置网关关闭异常", "addr", gsrv.Addr, "err", gerr)
+			_ = gsrv.Close()
+		}
+	}
 	err := a.httpSrv.Shutdown(httpCtx)
 	cancelHTTP()
 	if err != nil {

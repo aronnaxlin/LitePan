@@ -31,7 +31,7 @@ func main() {
 				os.Exit(2)
 			}
 			os.Args = append(os.Args[:1], os.Args[2:]...)
-		case "--listen", "-listen", "--data-dir", "-data-dir", "--strm-dir", "-strm-dir":
+		case "--listen", "-listen", "--data-dir", "-data-dir", "--strm-dir", "-strm-dir", "--gateway-listen", "-gateway-listen":
 		default:
 			os.Exit(builtin.Run(cfg.DataDir, os.Args[1:]))
 		}
@@ -40,6 +40,7 @@ func main() {
 	listen := flag.String("listen", cfg.ListenAddr, "HTTP 监听地址")
 	dataDir := flag.String("data-dir", cfg.DataDir, "数据目录")
 	strmDir := flag.String("strm-dir", "", "STRM 输出根目录（默认在数据目录同级）")
+	gatewayListen := flag.String("gateway-listen", cfg.GatewayListen, "可选外部 CLI 网关与点播门户监听地址（逗号分隔，如 :8765）")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		flag.Usage()
@@ -47,6 +48,7 @@ func main() {
 	}
 
 	cfg.ListenAddr = *listen
+	cfg.GatewayListen = strings.TrimSpace(*gatewayListen)
 	if *dataDir != cfg.DataDir {
 		cfg.DataDir = *dataDir
 		cfg.DBPath = filepath.Join(*dataDir, "litepan.db")

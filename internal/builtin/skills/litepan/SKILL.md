@@ -76,4 +76,5 @@ Read references on demand via `litepan --skill <name>` (or `litepan skill list`)
 | `sources` | Finding media & downloading: `source` plugins, `anime`, `share`, `offline` |
 | `subscription` | Mikan RSS anime tracking (`sub`) |
 | `upload` | Streaming local uploads, conflict policies, resuming failed pushes, adding subtitles |
+| `gateway` | Built-in Cloudflare-ready HTTP `/run` gateway, request queue, and friend `/portal` |
 | `quirks` | 115 & LitePan operational behaviors, error codes, ID changes, wrapper dirs |

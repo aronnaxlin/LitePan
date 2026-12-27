@@ -32,27 +32,34 @@ type cliInvocation struct {
 	ConfirmYes  bool
 
 	// Phase 3 & 4 client-side / hybrid fields
-	PlanOutFile      string
-	ValidatePlanFile string
-	ApplyPlanFile    string
-	ApplyVerify      bool
-	ApplyKeepGoing   bool
-	ApplyPublish     bool
-	ApplyDetach      bool
-	ApplyTitle       string
-	ExplainOffline   *explainParams
-	LoginOpts        *loginOpts
-	LogoutOnly       bool
-	SkillAction      string // list | install | status
-	SkillTarget      string
-	SkillStub        bool
-	SkillForce       bool
-	SkillRoots       []string
-	ConfigSetHost    *string
-	ConfigClearHost  bool
-	ConfigSetAccount *int64
-	ConfigServerMut  bool
-	TMDBTokenFlag    string
+	PlanOutFile        string
+	ValidatePlanFile   string
+	ApplyPlanFile      string
+	ApplyVerify        bool
+	ApplyKeepGoing     bool
+	ApplyPublish       bool
+	ApplyDetach        bool
+	ApplyTitle         string
+	ExplainOffline     *explainParams
+	LoginOpts          *loginOpts
+	LogoutOnly         bool
+	SkillAction        string // list | install | status
+	SkillTarget        string
+	SkillStub          bool
+	SkillForce         bool
+	SkillRoots         []string
+	ConfigSetHost      *string
+	ConfigClearHost    bool
+	ConfigSetAccount   *int64
+	ConfigServerMut    bool
+	TMDBTokenFlag      string
+	GatewayImportFiles *gatewayImportFiles
+}
+
+type gatewayImportFiles struct {
+	QueueFile string
+	JobsFile  string
+	UsersFile string
 }
 
 func parse(args []string) (Request, string, error) {
@@ -184,6 +191,7 @@ var allValuedFlags = map[string]bool{
 	"--set-host": true, "--set-account": true, "--set-fetcher": true, "--set-verify-attempts": true,
 	"--set-pipeline-cache": true, "--set-pipeline-strm": true, "--set-pipeline-emby": true,
 	"--add-ignore": true, "--remove-ignore": true,
+	"--note": true, "--queue": true, "--jobs": true, "--users": true,
 }
 
 func parseCLI(args []string) (*cliInvocation, error) {
@@ -497,6 +505,16 @@ func parseCLI(args []string) (*cliInvocation, error) {
 
 	case "sub":
 		if err := parseSub(fs, rest, inv, allow, parseIntOpt, parseOptIntPtr); err != nil {
+			return nil, err
+		}
+
+	case "gateway":
+		if err := parseGateway(fs, rest, inv, allow, parseIntOpt); err != nil {
+			return nil, err
+		}
+
+	case "portal":
+		if err := parsePortal(fs, rest, inv, allow); err != nil {
 			return nil, err
 		}
 
@@ -1413,6 +1431,97 @@ func parseSub(
 	return nil
 }
 
+func parseGateway(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+	parseIntOpt func(string, int) (int, error),
+) error {
+	if len(rest) == 0 {
+		return errors.New("用法：litepan gateway queue|resolve|jobs|job|import")
+	}
+	sub, subRest := rest[0], rest[1:]
+	inv.Req.Command = "gateway " + sub
+	switch sub {
+	case "queue":
+		if err := allow(nil, []string{"--status"}); err != nil || len(subRest) > 1 {
+			return errors.New("用法：litepan gateway queue [list] [--status pending|done|rejected]")
+		}
+		if len(subRest) == 1 && subRest[0] != "list" {
+			return errors.New("用法：litepan gateway queue [list] [--status pending|done|rejected]")
+		}
+		inv.Req.Params = mustMarshal(gatewayQueueParams{Status: fs.last("--status")})
+	case "resolve":
+		if err := allow(nil, []string{"--status", "--note"}); err != nil || len(subRest) != 1 || fs.last("--status") == "" {
+			return errors.New("用法：litepan gateway resolve ID --status done|rejected|pending [--note TEXT]")
+		}
+		inv.Req.Params = mustMarshal(gatewayResolveParams{
+			ID:     subRest[0],
+			Status: fs.last("--status"),
+			Note:   fs.last("--note"),
+		})
+	case "jobs":
+		if err := allow(nil, []string{"--limit", "-n"}); err != nil || len(subRest) != 0 {
+			return errors.New("用法：litepan gateway jobs [--limit N]")
+		}
+		lim, err := parseIntOpt(fs.last("--limit", "-n"), 20)
+		if err != nil {
+			return err
+		}
+		inv.Req.Params = mustMarshal(gatewayJobsParams{Limit: lim})
+	case "job":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan gateway job JOB_ID")
+		}
+		inv.Req.Params = mustMarshal(gatewayJobsParams{JobID: subRest[0]})
+	case "import":
+		if err := allow(nil, []string{"--queue", "--jobs", "--users"}); err != nil || len(subRest) != 0 {
+			return errors.New("用法：litepan gateway import [--queue FILE] [--jobs FILE] [--users FILE]")
+		}
+		qf, jf, uf := fs.last("--queue"), fs.last("--jobs"), fs.last("--users")
+		if qf == "" && jf == "" && uf == "" {
+			return errors.New("gateway import 至少需要指定 --queue、--jobs 或 --users 之一")
+		}
+		inv.GatewayImportFiles = &gatewayImportFiles{QueueFile: qf, JobsFile: jf, UsersFile: uf}
+	default:
+		return errors.New("未知 gateway 子命令")
+	}
+	return nil
+}
+
+func parsePortal(
+	fs *flagScanner,
+	rest []string,
+	inv *cliInvocation,
+	allow func([]string, []string) error,
+) error {
+	if len(rest) < 2 || rest[0] != "user" {
+		return errors.New("用法：litepan portal user list|add|del")
+	}
+	sub, subRest := rest[1], rest[2:]
+	inv.Req.Command = "portal user " + sub
+	switch sub {
+	case "list":
+		if err := allow(nil, nil); err != nil || len(subRest) != 0 {
+			return errors.New("用法：litepan portal user list")
+		}
+	case "add":
+		if err := allow(nil, []string{"--password", "-p"}); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan portal user add USERNAME [--password PASS]")
+		}
+		inv.Req.Params = mustMarshal(portalUserParams{Username: subRest[0], Password: fs.last("--password", "-p")})
+	case "del":
+		if err := allow(nil, nil); err != nil || len(subRest) != 1 {
+			return errors.New("用法：litepan portal user del USERNAME")
+		}
+		inv.Req.Params = mustMarshal(portalUserParams{Username: subRest[0]})
+	default:
+		return errors.New("未知 portal user 子命令，支持 list / add / del")
+	}
+	return nil
+}
+
 func parseStrmScrape(
 	fs *flagScanner,
 	rest []string,
@@ -1743,8 +1852,40 @@ func Run(dir string, args []string) int {
 	}
 
 	// Local-only secret management checks
-	if host != "" && (r.Command == "share login" || r.Command == "share logout" || r.Command == "tmdb login") {
-		return fail(errors.New("请在服务端本机管理敏感凭据，并取消 LITEPAN_HOST 或 --host"))
+	if host != "" && (r.Command == "share login" || r.Command == "share logout" || r.Command == "tmdb login" ||
+		r.Command == "gateway import" || strings.HasPrefix(r.Command, "portal user ")) {
+		return fail(errors.New("请在服务端本机管理敏感凭据与门户账号，并取消 LITEPAN_HOST 或 --host"))
+	}
+	if inv.GatewayImportFiles != nil {
+		var imp gatewayImportParams
+		if f := inv.GatewayImportFiles.QueueFile; f != "" {
+			raw, rerr := os.ReadFile(f)
+			if rerr != nil {
+				return fail(fmt.Errorf("读取 queue 文件失败：%w", rerr))
+			}
+			if err := json.Unmarshal(raw, &imp.QueueItems); err != nil {
+				return fail(fmt.Errorf("解析 queue JSON 失败：%w", err))
+			}
+		}
+		if f := inv.GatewayImportFiles.JobsFile; f != "" {
+			raw, rerr := os.ReadFile(f)
+			if rerr != nil {
+				return fail(fmt.Errorf("读取 jobs 文件失败：%w", rerr))
+			}
+			if err := json.Unmarshal(raw, &imp.Jobs); err != nil {
+				return fail(fmt.Errorf("解析 jobs JSON 失败：%w", err))
+			}
+		}
+		if f := inv.GatewayImportFiles.UsersFile; f != "" {
+			raw, rerr := os.ReadFile(f)
+			if rerr != nil {
+				return fail(fmt.Errorf("读取 users 文件失败：%w", rerr))
+			}
+			if err := json.Unmarshal(raw, &imp.Users); err != nil {
+				return fail(fmt.Errorf("解析 users JSON 失败：%w", err))
+			}
+		}
+		r.Params = mustMarshal(imp)
 	}
 	if r.Command == "tmdb login" {
 		tok := strings.TrimSpace(inv.TMDBTokenFlag)

@@ -252,6 +252,21 @@ func (s *Service) Execute(ctx context.Context, r Request) (any, error) {
 		return s.uploadClean(ctx, r)
 	case "upload concurrency":
 		return s.uploadConcurrency(ctx, r)
+	// Built-in Gateway & Friend Portal management
+	case "gateway queue":
+		return s.gatewayQueue(ctx, r)
+	case "gateway resolve":
+		return s.gatewayResolve(ctx, r)
+	case "gateway jobs", "gateway job":
+		return s.gatewayJobs(ctx, r)
+	case "gateway import":
+		return s.gatewayImport(ctx, r)
+	case "portal user list":
+		return s.portalUserList(ctx, r)
+	case "portal user add":
+		return s.portalUserAdd(ctx, r)
+	case "portal user del":
+		return s.portalUserDel(ctx, r)
 	default:
 		return nil, errors.New("未知命令")
 	}
