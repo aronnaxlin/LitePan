@@ -342,7 +342,8 @@ func (g *Gateway) runCLI(ctx context.Context, args []string) (string, string, in
 	}
 	if g.cfg.DataDir != "" {
 		env = append(env, "LITEPAN_DATA_DIR="+g.cfg.DataDir)
-		env = append(env, "LITEPAN_CONFIG_DIR="+g.cfg.DataDir+"/.cli-config")
+		cfgDir := firstNonEmpty(strings.TrimSpace(os.Getenv("LITEPAN_CONFIG_DIR")), g.cfg.DataDir+"/.cli-config")
+		env = append(env, "LITEPAN_CONFIG_DIR="+cfgDir)
 	}
 	if acc := strings.TrimSpace(os.Getenv("LITEPAN_ACCOUNT_ID")); acc != "" {
 		env = append(env, "LITEPAN_ACCOUNT_ID="+acc)
