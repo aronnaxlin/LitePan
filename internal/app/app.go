@@ -13,6 +13,7 @@ import (
 	"litepan/internal/auth"
 	"litepan/internal/automation"
 	"litepan/internal/backuprestore"
+	"litepan/internal/builtin"
 	"litepan/internal/cache"
 	"litepan/internal/cacheretention"
 	"litepan/internal/config"
@@ -186,7 +187,16 @@ func (a *App) Run(ctx context.Context) error {
 	if a.fnosProxy != nil {
 		a.fnosProxy.Start(ctx)
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if ln, err := builtin.Listen(a.cfg.DataDir); err != nil {
+		a.log.Warn("本机 CLI 不可用", "err", err)
+	} else {
+		go func() {
+			if err := a.httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				errCh <- err
+			}
+		}()
+	}
 	go func() {
 		a.log.Info("HTTP 服务已监听", "addr", a.cfg.ListenAddr)
 		if err := a.httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {

@@ -26,6 +26,7 @@ import (
 	"litepan/internal/auth"
 	"litepan/internal/automation"
 	"litepan/internal/backuprestore"
+	"litepan/internal/builtin"
 	"litepan/internal/cache"
 	"litepan/internal/cacheretention"
 	"litepan/internal/classifyorganize"
@@ -58,6 +59,7 @@ var webFS embed.FS
 
 // Deps 是 API 层所需依赖（只依赖接口/服务，不感知具体存储实现）。
 type Deps struct {
+	CLI               *builtin.Service
 	Logs              *logx.Manager
 	AccountSvc        *account.Service
 	AccountProfile    *accountprofile.Service
@@ -202,6 +204,9 @@ func NewRouter(d Deps) http.Handler {
 	r.Use(chimw.Recoverer)
 
 	r.Route("/api", func(r chi.Router) {
+		if d.CLI != nil {
+			r.Post("/cli", h.cliHandler(d.CLI))
+		}
 		r.Get("/internal/cover-source/{token}", h.coverExtractSource)
 		r.Get("/health", h.health)
 		r.Get("/auth/status", h.authStatus)

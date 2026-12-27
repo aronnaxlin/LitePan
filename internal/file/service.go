@@ -106,6 +106,21 @@ func (s *Service) List(ctx context.Context, accountID int64, parentID string, fo
 
 // ResolvePath 从 rootID 开始逐层解析相对路径，目录读取复用 List 的缓存与 singleflight。
 func (s *Service) ResolvePath(ctx context.Context, accountID int64, rootID, relativePath string) (*domain.FileItem, error) {
+	return s.resolvePath(ctx, accountID, rootID, relativePath, false, false)
+}
+
+func (s *Service) DirectoryID(ctx context.Context, accountID int64, rootID, path string, refresh bool) (string, error) {
+	if path == "/" {
+		return rootID, nil
+	}
+	item, err := s.resolvePath(ctx, accountID, rootID, strings.TrimPrefix(path, "/"), true, refresh)
+	if err != nil {
+		return "", err
+	}
+	return item.ID, nil
+}
+
+func (s *Service) resolvePath(ctx context.Context, accountID int64, rootID, relativePath string, directory, refresh bool) (*domain.FileItem, error) {
 	if relativePath == "" || strings.HasPrefix(relativePath, "/") || path.Clean(relativePath) != relativePath {
 		return nil, domain.Errorf(domain.CodeValidation, "非法 STRM 相对路径")
 	}
@@ -122,7 +137,7 @@ func (s *Service) ResolvePath(ctx context.Context, accountID int64, rootID, rela
 		if name == "" || name == "." || name == ".." || strings.ContainsRune(name, '\x00') {
 			return nil, domain.Errorf(domain.CodeValidation, "非法 STRM 相对路径")
 		}
-		items, err := s.List(ctx, accountID, parentID, false)
+		items, err := s.List(ctx, accountID, parentID, refresh)
 		if err != nil {
 			return nil, err
 		}
@@ -130,7 +145,7 @@ func (s *Service) ResolvePath(ctx context.Context, accountID int64, rootID, rela
 		if err != nil {
 			return nil, err
 		}
-		if matched == nil {
+		if matched == nil && !refresh {
 			items, err = s.List(ctx, accountID, parentID, true)
 			if err != nil {
 				return nil, err
@@ -139,9 +154,9 @@ func (s *Service) ResolvePath(ctx context.Context, accountID int64, rootID, rela
 			if err != nil {
 				return nil, err
 			}
-			if matched == nil {
-				return nil, domain.Errorf(domain.CodeNotFound, "路径不存在：%s", strings.Join(parts[:i+1], "/"))
-			}
+		}
+		if matched == nil {
+			return nil, domain.Errorf(domain.CodeNotFound, "路径不存在：%s", strings.Join(parts[:i+1], "/"))
 		}
 		if i < len(parts)-1 {
 			if !matched.IsDir {
@@ -150,7 +165,10 @@ func (s *Service) ResolvePath(ctx context.Context, accountID int64, rootID, rela
 			parentID = matched.ID
 			continue
 		}
-		if matched.IsDir {
+		if directory && !matched.IsDir {
+			return nil, domain.Errorf(domain.CodeValidation, "目标不是目录")
+		}
+		if !directory && matched.IsDir {
 			return nil, domain.Errorf(domain.CodeValidation, "STRM 路径不能指向目录")
 		}
 		return matched, nil

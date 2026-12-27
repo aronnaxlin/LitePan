@@ -1,5 +1,8 @@
 <a name="readme-top"></a>
 
+> **此分支基于 LitePan v1.0.0，新增内置 CLI。** 运行 `litepan --help` 查看命令。
+> 详见[构建、凭据和 115 分享操作](docs/builtin-cli.md)。下方上游发布的镜像不包含本分支改动。
+
 <div align="center">
 
 <img src="docs/pictures/banner.png" alt="LitePan" width="100%">

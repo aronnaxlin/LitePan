@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"litepan/internal/account"
+	"litepan/internal/auth"
 	"litepan/internal/domain"
 	"litepan/internal/driver"
 	"litepan/internal/settings"
@@ -41,6 +42,10 @@ func viewToDTO(v account.View) accountDTO {
 		IsActive:   a.IsActive,
 		IsDefault:  a.IsDefault,
 		SortOrder:  a.SortOrder,
+	}
+	if a.DriverType == "115_open" {
+		// Editing an account without credentials preserves the existing OAuth grant.
+		dto.Config, _, _ = auth.SplitConfig(a.Config)
 	}
 	if v.AuthStatus != "" {
 		dto.AuthStatus = string(v.AuthStatus)

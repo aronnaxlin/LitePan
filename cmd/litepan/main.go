@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"litepan/internal/app"
+	"litepan/internal/builtin"
 	"litepan/internal/config"
 	"litepan/internal/logx"
 
@@ -22,11 +23,28 @@ const shutdownBudget = 25 * time.Second
 
 func main() {
 	cfg := config.Load()
+	if len(os.Args) > 1 {
+		key, _, hasValue := strings.Cut(os.Args[1], "=")
+		switch key {
+		case "serve":
+			if hasValue {
+				os.Exit(2)
+			}
+			os.Args = append(os.Args[:1], os.Args[2:]...)
+		case "--listen", "-listen", "--data-dir", "-data-dir", "--strm-dir", "-strm-dir":
+		default:
+			os.Exit(builtin.Run(cfg.DataDir, os.Args[1:]))
+		}
+	}
 
 	listen := flag.String("listen", cfg.ListenAddr, "HTTP 监听地址")
 	dataDir := flag.String("data-dir", cfg.DataDir, "数据目录")
 	strmDir := flag.String("strm-dir", "", "STRM 输出根目录（默认在数据目录同级）")
 	flag.Parse()
+	if flag.NArg() != 0 {
+		flag.Usage()
+		os.Exit(2)
+	}
 
 	cfg.ListenAddr = *listen
 	if *dataDir != cfg.DataDir {

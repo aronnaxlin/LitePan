@@ -11,6 +11,7 @@ import (
 	"litepan/internal/apikey"
 	"litepan/internal/backuprestore"
 	"litepan/internal/buildinfo"
+	"litepan/internal/builtin"
 	"litepan/internal/cache"
 	"litepan/internal/config"
 	"litepan/internal/coverextract"
@@ -18,6 +19,7 @@ import (
 	"litepan/internal/notification"
 	"litepan/internal/settings"
 	"litepan/internal/spacecleanup"
+	"litepan/internal/store"
 )
 
 func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core *coreBundle, svc *servicesBundle, onRestart func()) (*http.Server, error) {
@@ -124,7 +126,12 @@ func wireHTTPServer(cfg config.Config, logs *logx.Manager, st *storeBundle, core
 	if err != nil {
 		return nil, err
 	}
+	cookies, err := store.NewShareCookies(st.db, core.secret)
+	if err != nil {
+		return nil, err
+	}
 	router := api.NewRouter(api.Deps{
+		CLI:               &builtin.Service{Store: st.store, Files: svc.files, Profile: svc.accountProfile.Refresh, Cookies: cookies},
 		Logs:              logs,
 		AccountSvc:        svc.account,
 		AccountProfile:    svc.accountProfile,
